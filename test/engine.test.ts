@@ -1,0 +1,514 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  configSchema,
+  example,
+  resolveModels,
+  selectProject,
+  validateModels,
+} from '../src/config.ts';
+import { Store, newRun } from '../src/state.ts';
+import { execute } from '../src/engine.ts';
+import { Human } from '../src/contract.ts';
+import type { Review } from '../src/contract.ts';
+import { recordResponse } from '../src/human.ts';
+import { browserApplies } from '../src/actions.ts';
+const root = () => mkdtempSync(join(tmpdir(), 'devloop-test-'));
+const cfg = configSchema.parse(example),
+  p = cfg.projects.demo,
+  models = resolveModels(cfg, p, {});
+const ok: Review = { summary: 'No blockers', findings: [], humanQA: [] };
+const block: Review = {
+  ...ok,
+  findings: [
+    {
+      kind: 'blocking',
+      severity: 'high',
+      file: 'a.ts',
+      line: 2,
+      explanation: 'API fails',
+      remediation: 'Handle missing records',
+    },
+  ],
+};
+function fixture(t: any) {
+  const path = root(),
+    db = new Store(join(path, 'demo')),
+    r = newRun(path, 'demo', 'DEMO-1', p, models, cfg.limits);
+  const calls: string[] = [];
+  const a = {
+    async preflight() {},
+    async fetch() {},
+    async prepare() {
+      r.base = 'base';
+    },
+    async setup() {},
+    async checkImplementationRunner() {},
+    async checkReviewRunner() {},
+    async implement() {
+      calls.push('impl');
+    },
+    async snapshot() {
+      r.head = 'sha' + r.turns;
+    },
+    async review() {
+      calls.push('review');
+      return ok;
+    },
+    async checks() {
+      calls.push('checks');
+      return [{ name: 'test', exit: 0, output: 'ok' }];
+    },
+    async teardown() {},
+    async ci(): Promise<string | undefined> {
+      return undefined;
+    },
+    async handoff() {
+      calls.push('handoff');
+    },
+    async publish() {
+      calls.push('publish');
+      return 'https://example.invalid/pr/1';
+    },
+    async recover() {
+      calls.push('recover');
+    },
+  };
+  t.after(() => {
+    db.db.close();
+    rmSync(path, { recursive: true, force: true });
+  });
+  return {
+    r,
+    db,
+    a,
+    calls,
+    path,
+    run: () => execute(r, a, db, new AbortController().signal),
+  };
+}
+test('global, project and CLI models compose independently; unsupported effort or alias fails', () => {
+  const project = {
+    ...p,
+    models: {
+      implementation: { effort: 'low' as const },
+      review: { model: 'sol' },
+    },
+  };
+  const m = resolveModels(cfg, project, {
+    implementation: { model: 'astra', effort: 'high' },
+  });
+  assert.deepEqual(m.implementation, {
+    provider: 'codex',
+    model: 'gpt-6.2-astra',
+    effort: 'high',
+  });
+  assert.deepEqual(m.review, models.review);
+  const catalog = Object.values(m).map((v) => ({
+    model: v.model,
+    supportedReasoningEfforts: [{ reasoningEffort: v.effort ?? 'medium' }],
+  }));
+  validateModels(m, catalog);
+  assert.throws(
+    () =>
+      validateModels(
+        m,
+        catalog.filter((c) => !c.model.endsWith('astra')),
+      ),
+    /Unavailable/,
+  );
+  assert.throws(
+    () =>
+      validateModels({ ...m, review: { ...m.review, effort: 'max' } }, catalog),
+    /Unavailable/,
+  );
+});
+test('project resolution rejects ambiguous, mismatched and unsafe IDs; state is isolated', (t) => {
+  const f = fixture(t);
+  const dual = { ...cfg, projects: { first: p, second: p } };
+  assert.throws(() => selectProject(dual, 'DEMO-1'));
+  assert.equal(selectProject(dual, 'DEMO-1', 'second')[0], 'second');
+  assert.throws(() => selectProject(dual, 'XX-1', 'second'));
+  assert.throws(() => selectProject(dual, '../DEMO-1'));
+  f.db.save(f.r, 'created');
+  const second = new Store(join(f.path, 'second'));
+  assert.equal(second.load('DEMO-1'), undefined);
+  second.db.close();
+  const unlock = f.db.lock();
+  assert.throws(() => f.db.lock());
+  unlock();
+  f.db.lock()();
+});
+test('optional feedback does not trigger fixes and completed runs are idempotent', async (t) => {
+  const f = fixture(t);
+  f.a.review = async () => ({
+    ...block,
+    findings: block.findings.map((x) => ({ ...x, kind: 'optional' })),
+  });
+  await f.run();
+  await f.run();
+  assert.equal(f.r.status, 'done');
+  assert.equal(f.r.rounds, 1);
+  assert.equal(f.r.verified, f.r.head);
+  assert.equal(f.calls.filter((x) => x === 'publish').length, 1);
+});
+test('test failures invalidate review and require a fresh review of the fixed revision', async (t) => {
+  const f = fixture(t);
+  let checks = 0;
+  f.a.checks = async () => [
+    { name: 'test', exit: checks++ === 0 ? 1 : 0, output: 'assertion' },
+  ];
+  f.a.implement = async () => {
+    assert.equal(f.r.approval, undefined);
+  };
+  await f.run();
+  assert.equal(f.r.rounds, 2);
+  assert.equal(f.r.status, 'done');
+  const events = f.db
+    .logs(f.r.key)
+    .map((e) => JSON.parse(String(e.payload)))
+    .filter((e) => e.event === 'review');
+  assert.notEqual(events[0].head, events[1].head);
+});
+test('a recorded browser failure on resume reaches implementation before checks rerun', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, { stage: 'checks', inflight: true, base: 'base', head: 'old', approval: 'old' });
+  f.db.save(f.r, 'checks', {
+    base: 'base', head: 'old', results: [{ name: 'Browser QA', exit: 1, output: 'Expected Invoice 42' }],
+  });
+  const resumed = f.db.load(f.r.key)!;
+  f.a.implement = async () => {
+    assert.match(resumed.feedback!, /Invoice 42/);
+    assert.equal(resumed.approval, undefined);
+    f.calls.push('fix');
+  };
+  f.a.snapshot = async () => { resumed.head = 'fixed'; };
+  await execute(resumed, f.a, f.db, new AbortController().signal);
+  assert.deepEqual(f.calls, ['recover', 'fix', 'review', 'checks', 'publish', 'handoff']);
+  assert.equal(resumed.verified, 'fixed');
+});
+test('a fix without a new snapshot parks once with the findings intact', async (t) => {
+  const f = fixture(t);
+  f.a.snapshot = async () => { f.r.head ??= 'unchanged'; };
+  f.a.checks = async () => [{ name: 'Browser QA', exit: 1, output: 'Wrong invoice' }];
+  await f.run();
+  assert.equal(f.r.status, 'awaiting_human_input');
+  assert.equal(f.r.stage, 'implement');
+  assert.deepEqual(f.calls, ['impl', 'review', 'impl']);
+  const saved = f.db.load(f.r.key)!;
+  assert.match(saved.pendingInput!.context, /Wrong invoice/);
+  assert.equal(saved.approval, undefined);
+  assert.equal(saved.rounds, 1);
+});
+test('a saved implementation result resumes at snapshot without another launch', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, { stage: 'implement', inflight: true, turns: 1, base: 'base', head: 'base' });
+  f.db.save(f.r, 'implementation_result', { base: 'base', head: 'base', decisionCount: 0 });
+  await f.run();
+  assert.deepEqual(f.calls, ['recover', 'review', 'checks', 'publish', 'handoff']);
+  assert.equal(f.r.turns, 2);
+});
+test('a verdict from a prior visit to review cannot approve the current visit', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, { stage: 'review', inflight: true, base: 'base', head: 'same' });
+  f.db.save(f.r, 'review', { base: 'base', head: 'same', result: ok });
+  f.db.save(f.r, 'completed_stage', { previous: 'snapshot', head: 'same' });
+  await f.run();
+  assert.deepEqual(f.calls, ['recover', 'review', 'checks', 'publish', 'handoff']);
+});
+test('a fix review keeps prior required browser scenarios when the decisions are unchanged', async (t) => {
+  const f = fixture(t);
+  const filters = { id: 'filter', steps: 'Select Paid', expected: 'Only paid invoices appear' };
+  const paging = { id: 'page', steps: 'Choose page 2', expected: 'Rows 21 through 40 appear' };
+  f.a.review = async () => f.r.rounds === 1
+    ? { ...block, browserScenarios: [filters, paging] }
+    : { ...ok, browserScenarios: [filters] };
+  await f.run();
+  assert.equal(f.r.status, 'done');
+  assert.deepEqual(f.r.review?.browserScenarios, [filters, paging]);
+});
+test('all blocking reviews exhaust the shared three-round limit', async (t) => {
+  const f = fixture(t);
+  f.a.review = async () => block;
+  await f.run();
+  assert.equal(f.r.status, 'paused');
+  assert.equal(f.r.limitStop?.metric, 'reviews');
+  assert.equal(f.r.rounds, 3);
+  assert.equal(f.r.turns, 6);
+  assert.equal(f.r.pr, undefined);
+});
+test('infrastructure retries are bounded and never become implementation feedback', async (t) => {
+  const f = fixture(t);
+  f.r.limits = { ...f.r.limits, infraRetries: 1 };
+  f.a.checks = async () => {
+    throw Error('runner offline');
+  };
+  await f.run();
+  assert.equal(f.r.retries, 1);
+  assert.equal(f.r.status, 'blocked');
+  assert.equal(f.r.rounds, 1);
+  assert.match(f.r.reason, /Infrastructure/);
+});
+test('interrupted stage resumes from SQLite and keeps implementation session', async (t) => {
+  const f = fixture(t);
+  const ctrl = new AbortController();
+  f.r.session = 'thread-A';
+  f.a.review = async () => {
+    ctrl.abort();
+    throw Error('interrupted');
+  };
+  await execute(f.r, f.a, f.db, ctrl.signal);
+  assert.equal(f.r.status, 'paused');
+  const saved = f.db.load(f.r.key)!;
+  f.a.review = async () => ok;
+  await execute(saved, f.a, f.db, new AbortController().signal);
+  assert.equal(saved.session, 'thread-A');
+  assert.equal(saved.status, 'done');
+  assert.equal(saved.rounds, 1);
+  assert.ok(f.calls.includes('recover'));
+  assert.equal(f.calls.filter((x) => x === 'impl').length, 1);
+});
+test('stage cannot publish stale evidence', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, {
+    stage: 'publish',
+    head: 'b',
+    verified: 'a',
+    approval: 'a',
+  });
+  await f.run();
+  assert.equal(f.r.status, 'blocked');
+  assert.equal(f.r.pr, undefined);
+});
+test('budget, explicit human decisions and cancellation stop further work', async (t) => {
+  for (const kind of ['tokens', 'time', 'human', 'cancel']) {
+    const f = fixture(t);
+    if (kind === 'tokens')
+      f.db.db
+        .prepare('INSERT INTO responses VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(
+          f.r.id,
+          's',
+          'a',
+          't',
+          'implement',
+          'm',
+          1,
+          f.r.limits.tokens,
+          f.r.limits.tokens,
+          0,
+        );
+    if (kind === 'time') f.r.activeMs = f.r.limits.minutes * 60000;
+    if (kind === 'human')
+      f.a.fetch = async () => {
+        throw new Human('wrong tenant');
+      };
+    if (kind === 'cancel') {
+      f.db.save(f.r, 'created');
+      f.db.cancel(f.r.key);
+    }
+    await f.run();
+    assert.equal(
+      f.r.status,
+      kind === 'cancel' ? 'cancelled' : kind === 'human' ? 'blocked' : 'paused',
+    );
+    assert.equal(f.r.turns, 0);
+    assert.equal(f.r.pr, undefined);
+  }
+});
+test('explicit ticket browser requirement or configured file paths trigger draft handoff', (t) => {
+  const { r } = fixture(t);
+  r.ticket = {
+    identifier: 'DEMO-1',
+    title: 'Index',
+    description: 'Requires end-to-end browser QA',
+    url: 'url',
+    comments: [],
+    labels: [],
+    links: [],
+  };
+  assert.equal(browserApplies(r, []), true);
+  r.ticket.description = 'Change';
+  assert.equal(browserApplies(r, ['app/javascript/x.ts']), true);
+  assert.equal(browserApplies(r, ['lib/x.rb']), false);
+});
+
+test('an unusable shell blocks before reserving or invoking an implementation turn', async (t) => {
+  const { r, db, a, calls } = fixture(t);
+  r.stage = 'implement';
+  r.limits = { ...r.limits, infraRetries: 3 };
+  a.checkImplementationRunner = async () => {
+    throw Error('Implementation shell check: worktree write denied');
+  };
+  await execute(r, a, db, new AbortController().signal);
+  assert.equal(r.failureKind, 'infrastructure');
+  assert.equal(r.retries, 0);
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.turns, 0);
+  assert.equal(r.tokens, 0);
+  assert.equal(calls.includes('impl'), false);
+});
+
+test('time budget reports warning and metric and excludes time paused between activations', async (t) => {
+  const f = fixture(t);
+  f.r.limits.minutes = 1;
+  f.r.activeMs = 50000;
+  const ctrl = new AbortController();
+  f.a.fetch = async () => {
+    ctrl.abort();
+    throw Error('paused');
+  };
+  await execute(f.r, f.a, f.db, ctrl.signal);
+  assert.equal(f.r.status, 'paused');
+  assert.ok(f.r.activeMs < 60000 && f.r.activeMs >= 50000);
+  assert.ok(f.r.warnings?.minutes);
+  f.r.deadline = 1; // old deadline expired during human review
+  f.a.fetch = async () => {};
+  await f.run();
+  assert.equal(f.r.status, 'done');
+  assert.ok(f.r.activeMs < 60000);
+});
+
+test('legacy review reservations retain all usage but retry the second logical review on the fixed head', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, {
+    stage: 'review',
+    status: 'paused',
+    inflight: true,
+    rounds: 3,
+    turns: 7,
+    base: 'base',
+    head: 'fixed',
+    session: 'impl',
+    activeMs: 100,
+    tokens: 0,
+  });
+  f.db.save(f.r, 'review', {
+    base: 'base',
+    head: 'first',
+    round: 1,
+    result: block,
+  });
+  await f.run();
+  assert.equal(f.r.status, 'done', f.r.reason);
+  assert.equal(f.r.turns, 8);
+  assert.equal(f.r.rounds, 2);
+  assert.equal(f.r.approval, 'fixed');
+  assert.deepEqual(f.calls.slice(0, 3), ['recover', 'review', 'checks']);
+  assert.ok(!f.calls.includes('impl'));
+});
+test('a saved external dependency verdict cannot start fixes or approve the revision', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, {
+    stage: 'review',
+    base: 'base',
+    head: 'fixed',
+    rounds: 2,
+  });
+  const dependency = {
+    ...block,
+    findings: block.findings.map((x) => ({
+      ...x,
+      kind: 'dependency' as const,
+      explanation: 'DEMO-2 owns payments',
+    })),
+  };
+  f.db.save(f.r, 'review', { base: 'base', head: 'fixed', result: dependency });
+  await f.run();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.r.status, 'awaiting_human_input');
+  assert.match(f.r.pendingInput!.example, /DEMO-2/);
+  assert.match(f.r.pendingInput!.recommendation, /continue independent checks/);
+  assert.equal(f.r.approval, undefined);
+});
+
+const question = {
+  kind: 'product_decision' as const,
+  question: 'Which installment must be overdue?',
+  example:
+    'A September deposit is overdue; a second installment is due in October. Should the October filter include this invoice?',
+  recommendation:
+    'Use the exhibit’s opening date so results match the selected range.',
+  context: 'The date window may contain a different installment.',
+  reason: 'Both interpretations change the search results.',
+};
+test('a question parks implementation and an answer resumes its existing session before first snapshot', async (t) => {
+  const f = fixture(t);
+  let n = 0;
+  f.a.implement = async () => {
+    n++;
+    if (n === 1) f.r.session = 'original';
+    else assert.equal(f.r.session, 'original');
+    f.r.summary = {
+      summary: 'partial',
+      decisions: [],
+      limitations: [],
+      humanInput: n === 1 ? question : null,
+    };
+  };
+  await f.run();
+  assert.equal(n, 1);
+  assert.equal(f.r.status, 'awaiting_human_input');
+  assert.equal(f.r.head, undefined);
+  await f.run();
+  assert.equal(n, 1);
+  recordResponse(f.r, f.db, 'Use the same installment.');
+  assert.equal(
+    f.db.load(f.r.key)!.decisions![0].question!.question,
+    question.question,
+  );
+  await f.run();
+  assert.equal(n, 2);
+  assert.equal(f.r.status, 'done');
+  assert.equal(f.r.rounds, 1);
+});
+test('unanswered reviewer clarification is neither a verdict nor an approval; no implementation is replayed', async (t) => {
+  const f = fixture(t);
+  f.a.review = async () => ({ ...ok, humanInput: question });
+  await f.run();
+  assert.equal(f.r.stage, 'review');
+  assert.equal(f.r.status, 'awaiting_human_input');
+  assert.equal(f.db.completedReviews(f.r).length, 0);
+  assert.equal(f.r.approval, undefined);
+  recordResponse(f.r, f.db, 'Use the exhibit’s opening date.');
+  f.a.review = async () => ok;
+  await f.run();
+  assert.equal(f.r.rounds, 1);
+  assert.equal(f.calls.filter((c) => c === 'impl').length, 1);
+  assert.equal(f.db.completedReviews(f.r)[0].decisionCount, 1);
+});
+test('a legacy implement pause with two verdicts resumes fixes on the saved commit and honors the real turn limit', async (t) => {
+  const f = fixture(t);
+  f.r.limits = { ...f.r.limits, agentTurns: 8 };
+  Object.assign(f.r, {
+    stage: 'implement',
+    status: 'paused',
+    base: 'base',
+    head: 'fixed',
+    rounds: 3,
+    turns: 8,
+    session: 'original',
+    feedback: 'unresolved findings',
+  });
+  for (const head of ['first', 'fixed']) {
+    f.r.stage = 'review';
+    f.db.save(f.r, 'review', { head, base: 'base', result: block });
+  }
+  f.r.stage = 'implement';
+  recordResponse(f.r, f.db, 'Defer the external payment actions.');
+  await f.run();
+  assert.equal(f.r.limitStop?.metric, 'agentTurns');
+  assert.equal(f.r.rounds, 2);
+  assert.equal(f.r.turns, 8);
+  assert.equal(f.r.head, 'fixed');
+  assert.deepEqual(f.calls, []);
+  f.r.limits = { ...f.r.limits, agentTurns: 10 };
+  await f.run();
+  assert.equal(f.r.status, 'done', f.r.reason);
+  assert.deepEqual(f.calls.slice(0, 2), ['recover', 'impl']);
+  assert.equal(f.r.session, 'original');
+  assert.equal(f.r.rounds, 3);
+});

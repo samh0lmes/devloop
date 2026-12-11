@@ -1,0 +1,87 @@
+import {
+  browserObservation,
+  type BrowserObservation,
+  type BrowserScenario,
+} from './contract.ts';
+import type { BrowserEvidence, Run } from './state.ts';
+
+const prefix = 'DEVLOOP_QA ';
+
+export const browserInstructions = [
+  'For required browser QA, use browserScenarios with one stable id, reproducible steps, and an observable expected result per required scenario.',
+  'The implementer proposes the complete plan and writes assertions. The independent reviewer checks the plan against the ticket, current decisions, and the actual assertions, then returns the complete required plan. Preserve IDs across revisions and include required scenarios whose evidence is missing or blocked. Omit a previously required scenario only when an explicit human decision removes it from scope.',
+  'The flow receives the reviewed plan as JSON in DEVLOOP_QA_SCENARIOS. Emit one stdout line per scenario: DEVLOOP_QA followed by a space and JSON with id, status (passed, failed, or blocked), and observed (the actual result or the missing prerequisite).',
+  'Emit passed only after observing the expected result in a browser. Use synthetic data and keep observations brief and free of secrets. A blocked result leaves QA unverified. A failed assertion enters the fix loop, even when the flow exits zero.',
+].join('\n');
+
+export function assessBrowserEvidence(
+  head: string,
+  plan: BrowserScenario[],
+  stdout: string,
+  redact: (value: string) => string = (value) => value,
+): BrowserEvidence {
+  const issues: string[] = [];
+  const required = new Set(plan.map((scenario) => scenario.id));
+  if (!plan.length) issues.push('The review supplied no browser scenarios.');
+  if (required.size !== plan.length)
+    issues.push('The review repeated a browser scenario ID.');
+  const reports = new Map<string, BrowserObservation>();
+  const duplicates = new Set<string>();
+  let malformed = false;
+  let unexpected = false;
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith(prefix)) continue;
+    let observation: BrowserObservation;
+    try {
+      observation = browserObservation.parse(JSON.parse(line.slice(prefix.length)));
+    } catch {
+      malformed = true;
+      continue;
+    }
+    if (!required.has(observation.id)) {
+      unexpected = true;
+      continue;
+    }
+    const prior = reports.get(observation.id);
+    if (prior) duplicates.add(observation.id);
+    // An explicit failure stays actionable even if the flow also reported a pass.
+    if (prior?.status !== 'failed') reports.set(observation.id, observation);
+  }
+  if (malformed) issues.push('Malformed browser evidence.');
+  if (unexpected) issues.push('The flow reported a scenario outside the reviewed plan.');
+  for (const id of duplicates) issues.push('Multiple observations for ' + id + '.');
+  return {
+    head,
+    issues,
+    scenarios: plan.map((scenario) => {
+      const report = reports.get(scenario.id);
+      if (!report || (duplicates.has(scenario.id) && report.status !== 'failed'))
+        return { ...scenario, status: 'unverified' };
+      return { ...scenario, status: report.status, observed: redact(report.observed) };
+    }),
+  };
+}
+
+export function browserQA(r: Run) {
+  const plan = r.review?.browserScenarios ?? [];
+  if (!r.head || !(r.browserNeeded || plan.length)) return;
+  if (r.browserEvidence?.head === r.head) return r.browserEvidence;
+  return assessBrowserEvidence(r.head, plan, '');
+}
+
+export function browserQAPassed(r: Run) {
+  const evidence = browserQA(r);
+  const plan = r.review?.browserScenarios ?? [];
+  if (!evidence || evidence.issues.length || !plan.length ||
+      evidence.scenarios.length !== plan.length) return false;
+  if (r.qaAgent && (r.qaAssessment?.head !== r.head || r.qaAssessment?.findings.length))
+    return false;
+  return evidence.scenarios.every(
+    ({ id, steps, expected, status, observed }, index) =>
+      status === 'passed' &&
+      !!observed &&
+      id === plan[index].id &&
+      steps === plan[index].steps &&
+      expected === plan[index].expected,
+  );
+}

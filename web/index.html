@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Devloop</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>
+          <span class="brandmark" aria-hidden="true"><i></i><b></b></span
+          >Devloop
+        </h1>
+        <button id="new" class="primary" disabled>＋ New run</button>
+      </header>
+      <div class="subtitle">Local dashboard</div>
+      <p id="error" role="alert" hidden></p>
+      <p id="feedback" role="status"></p>
+      <div class="metrics">
+        <div>Running<strong id="count-running">—</strong></div>
+        <div>Needs attention<strong id="count-attention">—</strong></div>
+        <div>PR ready<strong id="count-pr">—</strong></div>
+      </div>
+      <section id="attention"></section>
+      <section id="active"></section>
+      <section id="prs"></section>
+      <section id="history"></section>
+    </main>
+    <dialog id="panel" aria-labelledby="panel-title">
+      <div class="modal-head">
+        <h2 id="panel-title"></h2>
+        <button id="close" aria-label="Close dialog">×</button>
+      </div>
+      <div id="panel-body"></div>
+      <p id="panel-msg" role="status"></p>
+    </dialog>
+  </body>
+</html>

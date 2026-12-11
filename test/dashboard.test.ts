@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  rmSync,
+  existsSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+import { dashboardServer } from '../src/dashboard.ts';
+import { configSchema, resolveModels } from '../src/config.ts';
+import { newRun, Store } from '../src/state.ts';
+import { awaitInput } from '../src/human.ts';
+
+async function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'devloop-ui-'));
+  const config = JSON.parse(
+    readFileSync(
+      new URL('../examples/config.example.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const p = config.projects.demo;
+  p.repoPath = join(root, 'absent');
+  p.instructions = 'private project instructions';
+  p.github.account = 'account-private';
+  p.claude = { apiKeyEnv: 'DEMO_CLAUDE_KEY' };
+  config.projects.other = {
+    ...p,
+    network: 'devloop-other',
+    linear: { ...p.linear, prefixes: ['OTHER'] },
+  };
+  writeFileSync(join(root, 'config.json'), JSON.stringify(config));
+  const cfg = configSchema.parse(config),
+    project = cfg.projects.demo;
+  const db = new Store(join(root, 'demo'));
+  const r = newRun(
+    root,
+    'demo',
+    'DEMO-1712',
+    project,
+    resolveModels(cfg, project, {}),
+    cfg.limits,
+  );
+  r.stage = 'implement';
+  r.head = '57a321f';
+  r.turns = 8;
+  r.session = 'saved-session';
+  r.ticket = {
+    identifier: r.key,
+    title: 'Museum exhibit inventory',
+    description: '',
+    url: '',
+    comments: [],
+    labels: [],
+    links: [],
+  };
+  awaitInput(r, {
+    kind: 'product_decision',
+    question: 'Which exhibits should appear?',
+    context: 'Some exhibits are on loan.',
+    example: 'An exhibit on loan can still appear under Archived.',
+    reason: 'The choice affects the inventory results.',
+    recommendation: 'Include exhibits on display.',
+  });
+  db.save(r, 'fixture');
+  const done = {
+    ...r,
+    id: 'finished-id',
+    key: 'DEMO-100',
+    status: 'done' as const,
+    stage: 'done' as const,
+    pendingInput: undefined,
+    pr: 'https://github.com/example-org/example-app/pull/123',
+  };
+  db.save(done, 'fixture');
+  const server = dashboardServer(root);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const url = 'http://127.0.0.1:' + addr.port;
+  const list = async () => (await (await fetch(url + '/api/runs')).json()).runs;
+  const post = (data: unknown, origin = url) =>
+    fetch(url + '/api/control', {
+      method: 'POST',
+      headers: {
+        origin,
+        'content-type': 'application/json',
+        'x-devloop-control': '1',
+      },
+      body: JSON.stringify(data),
+    });
+  return {
+    root,
+    db,
+    r,
+    url,
+    list,
+    post,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.db.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+test('dashboard reads saved state without mutation; controls use project-specific CLI and stale-decision guards', async () => {
+  const f = await fixture();
+  try {
+    const before = JSON.stringify(f.db.load('DEMO-1712'));
+    const r = (await f.list()).find(
+      (r: { ticket: string }) => r.ticket === 'DEMO-1712',
+    );
+    const details = await (
+      await fetch(f.url + '/api/detail?ticket=DEMO-1712&project=demo')
+    ).json();
+    assert.equal(details.logs.length, 1);
+    assert.equal(details.detail.agentTurns.used, 8);
+    assert.equal(JSON.stringify(f.db.load('DEMO-1712')), before);
+    assert.equal(existsSync(join(f.root, 'other', 'state.sqlite')), false);
+    assert.doesNotMatch(
+      JSON.stringify([r, details]),
+      /private project instructions|account-private/,
+    );
+    const cmd = {
+      project: r.project,
+      ticket: r.ticket,
+      version: r.version,
+      action: 'respond',
+      response: 'Include exhibits on display.',
+    };
+    assert.equal((await f.post(cmd, 'https://unrelated.example')).status, 403);
+    assert.equal((await f.post({ ...cmd, project: 'other' })).status, 400);
+    assert.equal((await f.post(cmd)).status, 200);
+    assert.equal((await f.post(cmd)).status, 400);
+    const saved = f.db.load(r.ticket)!;
+    assert.equal(saved.status, 'paused');
+    assert.equal(saved.turns, 8);
+    assert.equal(saved.session, 'saved-session');
+    assert.equal(saved.head, '57a321f');
+    assert.equal(saved.decisions?.length, 1);
+    const current = async () =>
+      (await f.list()).find((i: { ticket: string }) => i.ticket === r.ticket);
+    assert.equal(
+      (
+        await f.post({
+          ...cmd,
+          action: 'budget',
+          limits: { agentTurns: 10 },
+          version: (await current()).version,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(f.db.load(r.ticket)!.limits.agentTurns, 10);
+    assert.equal(f.db.load(r.ticket)!.status, 'paused');
+    assert.equal(
+      (
+        await f.post({
+          ...cmd,
+          action: 'budget',
+          limits: { agentTurns: -1 },
+          version: (await current()).version,
+        })
+      ).status,
+      400,
+    );
+    const start = await f.post({
+      action: 'run',
+      project: 'demo',
+      ticket: 'DEMO-555',
+      model: 'astra',
+      reviewEffort: 'high',
+    });
+    assert.equal(start.status, 200, await start.text());
+    for (let i = 0; i < 100 && f.db.load('DEMO-555')?.status !== 'blocked'; i++)
+      await delay(100);
+    const newr = f.db.load('DEMO-555')!;
+    assert.equal(newr.status, 'blocked');
+    assert.equal(newr.models.implementation.model, 'gpt-6.2-astra');
+    assert.equal(newr.models.review.effort, 'high');
+    assert.equal(newr.turns, 0);
+    const cancel = await f.post({
+      ...cmd,
+      version: (await current()).version,
+      action: 'cancel',
+    });
+    assert.equal(cancel.status, 200, await cancel.text());
+    assert.equal(f.db.load(r.ticket)!.status, 'cancelled');
+  } finally {
+    await f.close();
+  }
+});
+test(
+  'browser keeps attention and typed decisions across polls and exposes real controls at mobile size',
+  { skip: !process.env.DEVLOOP_TEST_CHROMIUM },
+  async () => {
+    const f = await fixture();
+    const browser = await chromium.launch({
+      executablePath: process.env.DEVLOOP_TEST_CHROMIUM,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+      });
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(f.url);
+      const answer = page.getByRole('textbox', {
+        name: 'Instructions for DEMO-1712',
+      });
+      await answer.fill('Include exhibits on display.');
+      assert.equal(await page.title(), '(1) Devloop');
+      await page.waitForResponse((resp) => resp.url().endsWith('/api/runs'));
+      assert.match(await answer.inputValue(), /exhibits/);
+      assert.equal(
+        await page.getByText('Open PR ↗').getAttribute('href'),
+        'https://github.com/example-org/example-app/pull/123',
+      );
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        true,
+      );
+      await page.getByRole('button', { name: 'Budgets & details' }).click();
+      await page.getByText('Execution budgets').click();
+      await page.getByLabel('Agent launches', { exact: true }).fill('10');
+      await page.getByText('Save budget changes').click();
+      await page.getByText('Budgets saved.').waitFor();
+      await page.getByRole('button', { name: 'Close dialog' }).click();
+      assert.match(await answer.inputValue(), /exhibits/);
+      await page.getByText('Save instructions').click();
+      await page.getByText('Answer saved;', { exact: false }).waitFor();
+      assert.equal(f.db.load('DEMO-1712')?.turns, 8);
+      assert.equal(f.db.load('DEMO-1712')?.limits.agentTurns, 10);
+      assert.equal(await answer.inputValue(), '');
+      await page.getByText('New run', { exact: false }).first().click();
+      await page.getByLabel('Project', { exact: true }).selectOption('other');
+      assert.equal(
+        await page.getByLabel('Linear ticket').getAttribute('placeholder'),
+        'OTHER-123',
+      );
+      await page.getByLabel('Review provider').selectOption('claude');
+      await page.getByLabel('Review model').fill('review-model');
+      assert.equal(await page.getByLabel('Review model').inputValue(), 'review-model');
+      await page.getByText(/Review Claude Code review-model/).waitFor();
+      await page.getByLabel('Linear ticket').fill('OTHER-5');
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByRole('button', { name: 'Copy run command' }).click();
+      await page.getByText('Run command copied.').waitFor();
+      assert.match(await page.evaluate(() => navigator.clipboard.readText()),
+        /devloop run OTHER-5 .*--review-provider claude --review-model review-model/);
+      await page.getByRole('button', { name: 'Close dialog' }).click();
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+      await f.close();
+    }
+  },
+);
+
+test('dashboard cancellation and confirmed deletion remove a saved run and its logs', async () => {
+  const f = await fixture();
+  try {
+    const saved = f.r;
+    const control = async (action: string, confirmed?: boolean) => {
+      const listed = (await f.list()).find((r: { ticket: string }) => r.ticket === saved.key);
+      return f.post({ action, confirmed, project: saved.project, ticket: saved.key, version: listed.version });
+    };
+    assert.equal((await control('delete')).status, 400);
+    const cancelled = await control('cancel');
+    assert.equal(cancelled.status, 200, await cancelled.text());
+    assert.equal(f.db.load(saved.key)?.status, 'cancelled');
+    const deleted = await control('delete', true);
+    assert.equal(deleted.status, 200, await deleted.text());
+    assert.equal(f.db.load(saved.key), undefined);
+    assert.deepEqual(f.db.logs(saved.key), []);
+    assert.equal((await f.list()).some((r: { ticket: string }) => r.ticket === saved.key), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('configured credential values are redacted in saved events and the dashboard', async () => {
+  const f = await fixture();
+  const token = 'synthetic-credential-value';
+  const ref = 'DEVLOOP_TEST_REDACTION';
+  process.env[ref] = token;
+  try {
+    f.r.p.claude = { apiKeyEnv: ref };
+    f.r.reason = 'Provider returned ' + token;
+    f.db.save(f.r, 'fixture_error', { diagnostic: f.r.reason });
+    assert.doesNotMatch(JSON.stringify(f.db.logs(f.r.key)), new RegExp(token));
+    const detail = await fetch(f.url + '/api/detail?ticket=' + f.r.key + '&project=' + f.r.project);
+    const body = await detail.text();
+    assert.equal(detail.status, 200);
+    assert.doesNotMatch(body, new RegExp(token));
+    assert.match(body, /\[redacted\]/);
+  } finally {
+    delete process.env[ref];
+    await f.close();
+  }
+});
+
+test(
+  'budget stop is editable on the run card across polls, and saving preserves the checkpoint',
+  { skip: !process.env.DEVLOOP_TEST_CHROMIUM },
+  async () => {
+    const f = await fixture();
+    const browser = await chromium.launch({
+      executablePath: process.env.DEVLOOP_TEST_CHROMIUM,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    });
+    try {
+      const r = f.r;
+      delete r.pendingInput;
+      r.status = 'paused';
+      r.failureKind = 'budget';
+      r.reason = 'uncachedPlusOutput limit reached (846011 / 650000)';
+      r.limits.uncachedPlusOutput = 650000;
+      r.limitStop = {
+        metric: 'uncachedPlusOutput',
+        used: 846011,
+        limit: 650000,
+        stage: r.stage,
+      };
+      f.db.save(r, 'fixture');
+      const page = await browser.newPage();
+      await page.goto(f.url);
+      const input = page.getByLabel('Uncached input + output limit', {
+        exact: true,
+      });
+      const save = page
+        .locator('form')
+        .filter({ has: input })
+        .getByRole('button', { name: 'Save limit' });
+      assert.equal(await input.inputValue(), '650000');
+      await input.fill('846011');
+      assert.equal(await save.isDisabled(), true);
+      await input.fill('1000000');
+      await page.waitForResponse((resp) => resp.url().endsWith('/api/runs'));
+      assert.equal(await input.inputValue(), '1000000');
+      await save.click();
+      await page
+        .getByText('Limit saved for DEMO-1712. Resume when ready.')
+        .waitFor();
+      const saved = f.db.load(r.key)!;
+      assert.deepEqual(saved, {
+        ...r,
+        limits: { ...r.limits, uncachedPlusOutput: 1000000 },
+      });
+      await page.reload();
+      await page.getByText('Limit updated. Resume when ready.').waitFor();
+      assert.equal(await input.inputValue(), '1000000');
+    } finally {
+      await browser.close();
+      await f.close();
+    }
+  },
+);

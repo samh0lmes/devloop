@@ -1,0 +1,607 @@
+#!/usr/bin/env node
+import { show, controlVersion } from './status.ts';
+import { randomUUID } from 'node:crypto';
+import { fork } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  configSchema,
+  effort,
+  example,
+  selectProject,
+  resolveModels,
+  runLimits,
+  provisionalLimits,
+  safeName,
+  provider,
+  stageNames,
+  modelOverrides,
+} from './config.ts';
+import { Store, newRun } from './state.ts';
+import { recordResponse } from './human.ts';
+import { Infrastructure } from './contract.ts';
+import { clean } from './git.ts';
+import { bwrapMarker, sweep } from './container.ts';
+import { reconcile, threshold } from './usage.ts';
+import { execute } from './engine.ts';
+import { doctor } from './doctor.ts';
+import { actions, checkImplementationRunner } from './actions.ts';
+import { browserQAPassed } from './browser-evidence.ts';
+import { executionSlot, tryLease } from './leases.ts';
+import { assertRunPaths, privateHome, removeTemporaryRunFiles } from './local-paths.ts';
+import { privateJSON, protectProject, redact } from './redact.ts';
+process.umask(0o077);
+const usage = `devloop init [--project NAME]
+devloop ui [--port PORT] [--foreground]
+devloop pause TICKET
+devloop budget TICKET --limit NAME=VALUE
+devloop doctor --project NAME
+devloop doctor TICKET [--project NAME] [--enable-bwrap]
+devloop run TICKET [--project NAME] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
+devloop status [TICKET] [--project NAME]
+devloop usage|logs|resume|cancel TICKET [--project NAME]
+devloop delete TICKET --confirm [--project NAME]
+devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
+devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--extend-minutes N]
+run, resume and retry accept repeated --limit NAME=VALUE overrides.
+Set --provider, --model and --effort for implementation. Prefix these with
+review-, remediation- or qa- for the other stages. Use --scripted-qa to skip QA agent assessment.
+run, resume and retry run in the background. Add --foreground to wait in this terminal.
+DEVLOOP_HOME selects the configuration and state directory (default ~/.devloop).`;
+type LaunchReply = { started: string } | { error: string };
+
+function launch(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const worker = fork(
+      new URL(import.meta.url),
+      ['--foreground', ...process.argv.slice(2)],
+      {
+        detached: true,
+        execArgv: [],
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      },
+    );
+    worker.once('error', reject);
+    worker.once('exit', (code, signal) =>
+      reject(Error('Worker exited during startup: ' + (signal ?? code))),
+    );
+    worker.once('disconnect', () =>
+      reject(Error('Worker disconnected during startup')),
+    );
+    worker.once('message', (reply: LaunchReply) => {
+      worker.unref();
+      if ('error' in reply) reject(Error(reply.error));
+      else resolve(reply.started);
+    });
+  });
+}
+
+function notifyLauncher(reply: LaunchReply) {
+  if (process.connected && process.send) {
+    process.send(reply, () => {
+      if (process.connected) process.disconnect!();
+    });
+  }
+}
+
+async function main() {
+  const {
+    values: v,
+    positionals: [commandName, key, ...rest],
+  } = parseArgs({
+    allowPositionals: true,
+    options: {
+      port: { type: 'string' },
+      'if-version': { type: 'string' },
+      limit: { type: 'string', multiple: true },
+      resume: { type: 'boolean' },
+      project: { type: 'string' },
+      model: { type: 'string' },
+      effort: { type: 'string' },
+      'review-model': { type: 'string' },
+      'review-effort': { type: 'string' },
+      provider: { type: 'string' },
+      'review-provider': { type: 'string' },
+      'remediation-provider': { type: 'string' },
+      'remediation-model': { type: 'string' },
+      'remediation-effort': { type: 'string' },
+      'qa-provider': { type: 'string' },
+      'qa-model': { type: 'string' },
+      'qa-effort': { type: 'string' },
+      'scripted-qa': { type: 'boolean' },
+      confirm: { type: 'boolean' },
+      stage: { type: 'string' },
+      'extend-minutes': { type: 'string' },
+      'enable-bwrap': { type: 'boolean' },
+      'token-budget': { type: 'string' },
+      foreground: { type: 'boolean' },
+      help: { type: 'boolean' },
+    },
+  });
+  let cmd = commandName;
+  if (v.help || !cmd) {
+    console.log(usage);
+    return;
+  }
+  if (cmd === 'ui') {
+    if (key || rest.length)
+      throw Error('Usage: devloop ui [--port PORT] [--foreground]');
+    const { startDashboard } = await import('./dashboard.ts');
+    const port = Number(v.port ?? 4317);
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw Error('Invalid port');
+    if (!v.foreground) {
+      console.log(await launch());
+      return;
+    }
+    const url = await startDashboard(
+      privateHome(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop')),
+      port,
+    );
+    console.log(url);
+    notifyLauncher({ started: url });
+    return;
+  }
+  if (
+    (cmd === 'respond' ? rest.length !== 1 : rest.length !== 0) ||
+    ![
+      'init',
+      'budget',
+      'pause',
+      'respond',
+      'doctor',
+      'run',
+      'status',
+      'usage',
+      'logs',
+      'cancel',
+      'delete',
+      'resume',
+      'retry',
+    ].includes(cmd)
+  )
+    throw Error(usage);
+  if (v.resume && cmd !== 'respond') throw Error('--resume requires respond');
+  if (v.confirm && cmd !== 'delete') throw Error('--confirm requires delete');
+  if (cmd === 'respond' && v.stage && v.stage !== 'implement')
+    throw Error(
+      'respond supports only --stage implement for explicitly requested edits',
+    );
+  if (v['enable-bwrap'] && (cmd !== 'doctor' || !key))
+    throw Error('--enable-bwrap requires doctor TICKET');
+  if (
+    v.limit &&
+    !(cmd === 'respond' && v.resume) &&
+    !['run', 'resume', 'retry', 'budget'].includes(cmd)
+  )
+    throw Error('--limit requires run, resume, retry or respond --resume');
+  const budgetOverrides = runLimits(v.limit);
+  if (v['token-budget'] !== undefined && budgetOverrides.tokens !== undefined)
+    throw Error('Specify one gross token override');
+  if (
+    v['extend-minutes'] !== undefined &&
+    (cmd !== 'retry' || budgetOverrides.minutes !== undefined)
+  )
+    throw Error(
+      'Use --extend-minutes only on retry without a minutes override',
+    );
+  if (v['token-budget'] !== undefined && cmd !== 'retry')
+    throw Error('--token-budget requires retry');
+  if (
+    (['run', 'resume', 'retry'].includes(cmd) ||
+      (cmd === 'respond' && v.resume)) &&
+    !v.foreground
+  ) {
+    console.log(await launch());
+    return;
+  }
+  const root = privateHome(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'));
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const path = join(root, 'config.json');
+  if (cmd === 'init') {
+    const template = v.project
+      ? { ...example, projects: { [safeName.parse(v.project)]: example.projects.demo } }
+      : example;
+    configSchema.parse(template);
+    writeFileSync(path, JSON.stringify(template, null, 2) + '\n', {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    console.log(path);
+    return;
+  }
+  const cfg = configSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+  for (const project of Object.values(cfg.projects)) protectProject(project);
+  if (cmd === 'doctor' && !key) {
+    const name = safeName.parse(v.project),
+      p = cfg.projects[name];
+    if (!p) throw Error('Unknown project');
+    const probe = newRun(
+      root,
+      name,
+      'preflight',
+      p,
+      resolveModels(cfg, p, {}),
+      { ...cfg.limits, ...p.limits },
+    );
+    const rows = await doctor(probe);
+    console.log(privateJSON(rows, 2));
+    if (rows.some((r) => !r.ok)) process.exitCode = 2;
+    return;
+  }
+  if (cmd === 'status' && !key) {
+    for (const name of v.project
+      ? [safeName.parse(v.project)]
+      : Object.keys(cfg.projects)) {
+      if (!cfg.projects[name]) throw Error('Unknown project ' + name);
+      const db = new Store(join(root, name));
+      try {
+        for (const run of db.all()) console.log(privateJSON(show(run, db)));
+      } finally {
+        db.db.close();
+      }
+    }
+    return;
+  }
+  if (!key) throw Error('Ticket ID required');
+  const flags = modelOverrides.parse(Object.fromEntries(stageNames.map((stage) => {
+    const prefix = stage === 'implementation' ? '' : stage + '-';
+    const options = v as Record<string, unknown>;
+    const name = options[prefix + 'model'];
+    const level = options[prefix + 'effort'];
+    const kind = options[prefix + 'provider'];
+    return [stage, {
+      ...(name !== undefined && { model: name }),
+      ...(level !== undefined && { effort: effort.parse(level) }),
+      ...(kind !== undefined && { provider: provider.parse(kind) }),
+    }];
+  })));
+  if (cmd !== 'run' && (v['scripted-qa'] || Object.values(flags).some((m) => Object.keys(m).length)))
+    throw Error('Model flags are for new runs');
+  const [name, p] = selectProject(cfg, key, v.project);
+  const db = new Store(join(root, name));
+  try {
+    if (cmd === 'doctor') {
+      const release = db.lock(key);
+      try {
+        const r = db.load(key);
+        if (!r || !r.base)
+          throw Error('A prepared ticket worktree is required');
+        assertRunPaths(db.path, r);
+        const signal = AbortSignal.timeout(30000);
+        // A probe owns its own container name and never extends the saved run.
+        await checkImplementationRunner(
+          { ...r, id: randomUUID(), deadline: Date.now() + 30000 },
+          signal,
+          v['enable-bwrap'],
+        );
+        if (v['enable-bwrap']) {
+          writeFileSync(bwrapMarker(r), '', { mode: 0o600 });
+          console.log(
+            'Verified and enabled the Docker bubblewrap profile for ' +
+              name +
+              ' agents.',
+          );
+        }
+        console.log('Implementation runner checks passed for ' + key);
+      } finally {
+        release();
+      }
+      return;
+    }
+    if (cmd === 'usage') {
+      let release;
+      try {
+        release = db.lock(key);
+      } catch {
+        /* Live workers own ingestion. */
+      }
+      try {
+        const r = db.load(key);
+        if (!r) throw Error('Run not found');
+        if (release) reconcile(r, db, { ...cfg.limits, ...p.limits });
+        else if (!r.ledgerVersion)
+          throw Error(
+            'This run still has a pre-upgrade worker. Reconcile its retained records after it exits.',
+          );
+        console.log(privateJSON(show(r, db), 2));
+      } finally {
+        release?.();
+      }
+      return;
+    }
+    if (
+      cmd === 'status' ||
+      cmd === 'logs' ||
+      cmd === 'cancel' ||
+      cmd === 'pause'
+    ) {
+      const r = db.load(key);
+      if (!r) throw Error('Run not found');
+      if (v['if-version'] && controlVersion(r) !== v['if-version'])
+        throw Error('Run changed. Refresh and try again.');
+      if (cmd === 'pause') {
+        if (r.status !== 'running')
+          throw Error('Only a running worker can be paused.');
+        db.requestPause(key, r.id);
+        let release;
+        try {
+          release = db.lock(key);
+        } catch {
+          /* The worker polls the request. */
+        }
+        if (release) {
+          try {
+            const saved = db.load(key)!;
+            if (saved?.id === r.id && saved.status === 'running' && db.pauseRequested(key)) {
+              saved.status = 'paused';
+              saved.failureKind = 'interruption';
+              saved.reason = 'Paused by user';
+              db.save(saved, 'paused');
+            }
+          } finally {
+            release();
+          }
+        }
+        console.log('Pause requested for ' + key);
+      }
+      if (cmd === 'status')
+        console.log(
+          privateJSON({ ...show(r, db), cancelRequested: db.cancelled(key) }, 2),
+        );
+      if (cmd === 'logs')
+        for (const e of db.logs(key)) console.log(e.time, e.stage, redact(String(e.payload)));
+      if (cmd === 'cancel' && db.cancel(key, r.id)) {
+        let release;
+        try {
+          release = db.lock(key);
+        } catch {
+          /* Active owner polls the request. */
+        }
+        if (release) {
+          try {
+            const latest = db.load(key)!;
+            if (latest?.id === r.id && latest.status !== 'done') {
+              db.finishCancellation(latest);
+              if (latest.inflight) {
+                assertRunPaths(db.path, latest);
+                await sweep(latest);
+                latest.inflight = false;
+                db.save(latest, 'cancelled');
+              }
+            }
+          } finally {
+            release();
+          }
+        }
+        console.log('Cancellation recorded for ' + key);
+      }
+      return;
+    }
+    const release = db.lock(key);
+    let freeSlot: (() => void) | undefined;
+    let releaseTicket: (() => void) | undefined;
+    try {
+      let r = db.load(key);
+      if (cmd === 'delete') {
+        if (!v.confirm) throw Error('Deletion requires --confirm. The worktree and branches are retained.');
+        if (!r) throw Error('Run not found');
+        if (v['if-version'] && controlVersion(r) !== v['if-version'])
+          throw Error('Run changed. Refresh and try again.');
+        if (r.status === 'running') throw Error('Cancel the run before deleting it.');
+        const dir = assertRunPaths(db.path, r);
+        if (r.inflight) await sweep(r);
+        db.delete(r);
+        console.log('Deleted ' + key + '. Worktree and Git data retained at ' + dir + '.');
+        try {
+          const retained = removeTemporaryRunFiles(dir);
+          if (retained.length) console.log('Retained directories containing Git data: ' + retained.join(', '));
+        } catch (error) {
+          console.log('Temporary files could not be removed: ' + (error as Error).message);
+        }
+        return;
+      }
+      if (cmd === 'run' && r) throw Error('Run already exists. Use status or resume.');
+      if (['run', 'resume', 'retry'].includes(cmd) || (cmd === 'respond' && v.resume)) {
+        if (r && db.cancelled(key)) throw Error('Run is cancelled');
+        const leases = join(root, 'leases');
+        releaseTicket = tryLease(leases, 'github-ticket:' + (r?.p ?? p).github.repo.toLowerCase() + ':' + key);
+        if (!releaseTicket) throw Error('Another run owns this ticket in the GitHub repository');
+        freeSlot = executionSlot(leases, cfg.concurrency);
+      }
+      if (cmd === 'run') {
+        const models = resolveModels(cfg, p, flags);
+        r = newRun(root, name, key, p, models, {
+          ...cfg.limits,
+          ...p.limits,
+          ...budgetOverrides,
+        });
+        r.qaAgent = !v['scripted-qa'] && !!(
+          Object.keys(flags.qa ?? {}).length || p.models?.qa?.provider || cfg.models.qa?.provider
+        );
+        db.save(r, 'created');
+      }
+      if (!r) throw Error('Run not found');
+      assertRunPaths(db.path, r);
+      if (v['if-version'] && controlVersion(r) !== v['if-version'])
+        throw Error('Run changed. Refresh and try again.');
+      if (cmd === 'budget') {
+        if (!['paused', 'blocked', 'awaiting_human_input'].includes(r.status))
+          throw Error('Pause the run before adjusting budgets.');
+        if (!v.limit?.length) throw Error('Choose a budget to change.');
+        r.limits = { ...provisionalLimits, ...r.limits, ...budgetOverrides };
+        db.save(r, 'limit_override', { limits: r.limits });
+        console.log('Saved budgets for ' + key);
+        return;
+      }
+      if (cmd === 'respond') {
+        if (db.cancelled(key)) throw Error('Run is cancelled');
+        recordResponse(r, db, rest[0], v.stage === 'implement');
+        if (!v.resume) {
+          console.log(
+            'Response saved for ' + key + '. Current stage: ' + r.stage + '.',
+          );
+          return;
+        }
+        cmd = r.status === 'blocked' ? 'retry' : 'resume';
+        if (cmd === 'retry') v.stage = r.stage;
+      }
+      if (r.pendingInput && ['resume', 'retry'].includes(cmd))
+        throw Error(
+          'Answer the pending question with devloop respond ' +
+            key +
+            ' "..." --resume',
+        );
+      if (cmd === 'resume' || cmd === 'retry') {
+        if (['done', 'cancelled'].includes(r.status))
+          throw Error('Run is already ' + r.status);
+        // Recover an orphan under the project lease before importing its final responses.
+        if (r.inflight && r.status === 'running') await sweep(r);
+        try {
+          reconcile(r, db, { ...cfg.limits, ...p.limits });
+        } catch (error) {
+          if (error instanceof Infrastructure) {
+            r.status = 'blocked';
+            r.failureKind = 'infrastructure';
+            r.reason = error.message;
+            delete r.limitStop;
+            delete r.clockAt;
+            db.save(r, 'accounting_blocked', { reason: r.reason });
+          }
+          throw error;
+        }
+        r.limits = { ...provisionalLimits, ...r.limits, ...budgetOverrides };
+      }
+      if (cmd === 'retry') {
+        const previousStage = r.stage;
+        const emptySnapshot =
+          v.stage === 'implement' &&
+          r.status === 'blocked' &&
+          r.stage === 'snapshot' &&
+          r.reason === 'No changes relative to the ticket base' &&
+          r.base &&
+          r.base === r.head &&
+          !r.approval &&
+          !r.pr;
+        if (emptySnapshot) {
+          await clean(r, AbortSignal.timeout(15000));
+          r.stage = 'implement';
+        }
+        if (v.stage !== r.stage || ['done', 'cancelled'].includes(r.status))
+          throw Error('retry requires the current unfinished stage');
+        if (v['token-budget'] !== undefined) {
+          const total = Number(v['token-budget']);
+          if (
+            !Number.isSafeInteger(total) ||
+            total < r.limits.tokens ||
+            total <= r.tokens
+          )
+            throw Error(
+              '--token-budget must cover recorded usage and be at least the current total limit',
+            );
+          r.limits.tokens = total;
+        }
+        if (v['extend-minutes']) {
+          const mins = Number(v['extend-minutes']);
+          if (!Number.isInteger(mins) || mins < 1 || mins > 1440)
+            throw Error('Extend by 1–1440 minutes');
+          if (r.limits.minutes + mins > 1440)
+            throw Error('Run limit exceeds 1440 minutes');
+          r.limits.minutes += mins;
+        }
+        if (r.stage === 'preflight') {
+          if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
+            throw Error('The configured GitHub repository changed. Delete and start a new run.');
+          r.p = { ...p, codex: r.p.codex, claude: r.p.claude };
+        }
+        if (r.stage === 'ci' && r.ci && !r.ci.id) r.ci.allowRedispatch = true;
+        if (
+          r.stage === 'handoff' &&
+          r.browserNeeded &&
+          !browserQAPassed(r) &&
+          !r.p.browser?.flows.length &&
+          p.browser?.flows.length
+        ) {
+          r.p.browser = p.browser;
+          r.browserEvidence = undefined;
+          r.verified = undefined;
+          r.approval = undefined;
+          r.stage = 'setup';
+        }
+        r.status = 'ready';
+        db.save(r, 'manual_retry', {
+          deadline: r.deadline,
+          tokenBudget: r.limits.tokens,
+          previous: previousStage,
+        });
+      }
+      if (
+        cmd === 'resume' &&
+        ['done', 'blocked', 'cancelled'].includes(r.status)
+      ) {
+        if (r.status === 'blocked')
+          throw Error(
+            'Run is blocked. Use retry ' + key + ' --stage ' + r.stage,
+          );
+        throw Error('Run is already ' + r.status);
+      }
+      if (cmd === 'resume' && v.limit?.length)
+        db.save(r, 'limit_override', { limits: r.limits });
+      db.clearPause(key);
+      const ctrl = new AbortController(),
+        stop = () => ctrl.abort();
+      const timer = setInterval(() => {
+        if (db.cancelled(key) || db.pauseRequested(key)) stop();
+        if (r!.clockAt !== undefined) {
+          db.heartbeat(r!);
+          threshold(
+            r!,
+            db,
+            'minutes',
+            Math.max(0, r!.limits.minutes - (r!.deadline - Date.now()) / 60000),
+            r!.limits.minutes,
+            false,
+          );
+          if (Date.now() >= r!.deadline) stop();
+        }
+      }, 200);
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+      try {
+        if (process.connected && process.send) {
+          db.save(r, 'worker_started', { pid: process.pid });
+          notifyLauncher({
+            started:
+              key +
+              ' started in the background (' +
+              name +
+              ', PID ' +
+              process.pid +
+              ').',
+          });
+        }
+        await execute(r, actions(r, db, ctrl.signal), db, ctrl.signal);
+      } finally {
+        clearInterval(timer);
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
+      }
+      console.log(privateJSON(show(r, db), 2));
+      if (r.status !== 'done') process.exitCode = 2;
+    } finally {
+      freeSlot?.();
+      releaseTicket?.();
+      release();
+    }
+  } finally {
+    db.db.close();
+  }
+}
+main().catch((e) => {
+  const message = redact(e.message);
+  notifyLauncher({ error: message });
+  console.error(message);
+  process.exitCode = 1;
+});

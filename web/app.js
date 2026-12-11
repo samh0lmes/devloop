@@ -1,0 +1,809 @@
+'use strict';
+const $ = (s) => document.querySelector(s);
+const panel = $('#panel'),
+  body = $('#panel-body');
+const modelStages = {
+  implementation: 'Implementation',
+  review: 'Review',
+  remediation: 'Remediation',
+  qa: 'Browser QA',
+};
+const providerLabels = { codex: 'Codex', claude: 'Claude Code' };
+const needsInput = (r) =>
+  ['awaiting_human_input', 'paused', 'blocked'].includes(r.status);
+const active = (r) => ['running', 'ready'].includes(r.status);
+const keyOf = (r) => r.project + '/' + r.ticket;
+const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString());
+const labels = {
+  uncachedPlusOutput: 'Uncached input + output',
+  tokens: 'Gross tokens',
+  outputTokens: 'Output tokens',
+  responsesPerAttempt: 'Responses per implementation attempt',
+  reviews: 'Review rounds',
+  minutes: 'Active minutes',
+  agentTurns: 'Agent launches',
+  infraRetries: 'Infrastructure retries',
+  commandSeconds: 'Seconds per command',
+};
+const steps = [
+  ['Prepare', ['preflight', 'fetch', 'prepare', 'setup']],
+  ['Code', ['implement', 'snapshot']],
+  ['Review', ['review']],
+  ['Tests & QA', ['checks']],
+  ['PR & CI', ['publish', 'ci', 'teardown', 'handoff', 'done']],
+];
+let state,
+  refreshId = 0,
+  modalId = 0;
+const drafts = new Map(),
+  cards = new Map(),
+  busy = new Set();
+function el(tag, cls, content) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (content != null) e.textContent = content;
+  return e;
+}
+function button(label, fn, cls) {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  b.onclick = fn;
+  return b;
+}
+function field(label, input) {
+  input.setAttribute('aria-label', label);
+  const l = el('label', 'field', label);
+  l.append(input);
+  return l;
+}
+function select(values, initial) {
+  const s = el('select');
+  for (const v of values) s.add(new Option(v, v));
+  s.value = initial;
+  return s;
+}
+function renderPR(r) {
+  try {
+    const url = new URL(r.pr);
+    if (
+      url.origin !== 'https://github.com' ||
+      url.username ||
+      url.password ||
+      !/^\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(url.pathname)
+    )
+      return null;
+    const a = el('a', 'button', 'Open PR ↗');
+    a.href = url.href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    return a;
+  } catch {
+    return null;
+  }
+}
+async function api(path, opts) {
+  const res = await fetch(path, opts),
+    j = await res.json();
+  if (!res.ok) throw Error(j.error || 'Request failed');
+  return j;
+}
+function modal(title) {
+  modalId++;
+  $('#panel-title').textContent = title;
+  $('#panel-msg').textContent = '';
+  body.replaceChildren();
+  if (!panel.open) panel.showModal();
+  return modalId;
+}
+$('#close').onclick = () => panel.close();
+panel.onclose = () => {
+  modalId++;
+};
+function msg(text, error = false) {
+  const target = panel.open ? $('#panel-msg') : $('#feedback');
+  target.classList.toggle('err', error);
+  target.textContent = text;
+}
+async function control(r, action, extra = {}, close = false) {
+  const key = keyOf(r);
+  if (busy.has(key)) return;
+  busy.add(key);
+  try {
+    const result = await api('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Devloop-Control': '1' },
+      body: JSON.stringify({
+        action,
+        project: r.project,
+        ticket: r.ticket,
+        version: r.version,
+        ...extra,
+      }),
+    });
+    if (action === 'respond') drafts.delete(key);
+    if (close && panel.open) panel.close();
+    msg(result.message);
+    await refresh();
+    return true;
+  } catch (e) {
+    msg(e.message, true);
+    await refresh();
+    return false;
+  } finally {
+    busy.delete(key);
+  }
+}
+function progress(r) {
+  const d = el('div', 'stages');
+  const index = steps.findIndex(([, names]) => names.includes(r.stage));
+  d.setAttribute('aria-label', 'Current stage: ' + r.stage);
+  steps.forEach(([label], i) =>
+    d.append(
+      el(
+        'span',
+        r.status === 'done' || i < index
+          ? 'past'
+          : i === index
+            ? 'current'
+            : '',
+        label,
+      ),
+    ),
+  );
+  return d;
+}
+// The original dashboard server sends the engine's BudgetPause message in the run summary.
+function stoppedBudget(r) {
+  if (r.status !== 'paused' || r.kind !== 'budget') return;
+  const match = /^(\w+) limit reached \(([\d.]+) \/ [\d.]+\)$/.exec(r.reason);
+  if (!match) return;
+  const name = match[1] === 'grossTokens' ? 'tokens' : match[1];
+  if (Object.hasOwn(labels, name) && Number.isFinite(Number(match[2])))
+    return { name, used: Number(match[2]) };
+}
+
+function budgetEditor(r, stop) {
+  const { name, used } = stop;
+  const form = el('form', 'space');
+  const input = el('input');
+  input.type = 'number';
+  input.required = true;
+  input.step = '1';
+  input.min = String(Math.floor(used) + 1);
+  input.value = String(r.limits[name]);
+  const save = el('button', '', 'Save limit');
+  save.type = 'submit';
+  const update = () => {
+    save.disabled =
+      !Number.isSafeInteger(input.valueAsNumber) ||
+      !input.validity.valid ||
+      input.valueAsNumber === r.limits[name];
+  };
+  input.oninput = update;
+  update();
+  form.append(
+    field(labels[name] + ' limit', input),
+    el(
+      'small',
+      'muted',
+      fmt(used) + ' used · Enter ' + fmt(Math.floor(used) + 1) + ' or more.',
+    ),
+    el('div', 'actions'),
+  );
+  form.lastElementChild.append(save);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled || !input.reportValidity()) return;
+    save.disabled = true;
+    try {
+      if (
+        await control(r, 'budget', { limits: { [name]: input.valueAsNumber } })
+      )
+        msg('Limit saved for ' + r.ticket + '. Resume when ready.');
+    } finally {
+      update();
+    }
+  };
+  return form;
+}
+function badge(r) {
+  if (r.cancelRequested && active(r)) return 'Cancelling';
+  if (r.pauseRequested) return 'Pausing';
+  if (r.status === 'awaiting_human_input') return 'Decision needed';
+  if (r.kind === 'budget' && r.status === 'paused') {
+    const stop = stoppedBudget(r);
+    return stop && r.limits[stop.name] > stop.used
+      ? 'Paused'
+      : 'Budget reached';
+  }
+  return (
+    {
+      running: r.stage,
+      done: r.pr ? 'PR ready' : 'Completed',
+      ready: 'Ready',
+      paused: 'Paused',
+      blocked: 'Blocked',
+      cancelled: 'Cancelled',
+    }[r.status] ?? r.status
+  );
+}
+function textLine(node, label, text) {
+  if (!text) return;
+  const p = el('p', 'context');
+  p.append(el('strong', '', label + ' '), document.createTextNode(text));
+  node.append(p);
+}
+function buildCard(r) {
+  const attention = needsInput(r),
+    d = el('article', 'card' + (attention ? ' attention-card' : '')),
+    head = el('div', 'card-head'),
+    id = el('h3', '', r.ticket);
+  head.append(id, el('small', 'muted', r.project));
+  d.append(head);
+  if (r.title) d.append(el('p', 'title', r.title));
+  d.append(
+    el(
+      'span',
+      'tag ' + (attention ? 'warm' : r.status === 'done' ? 'green' : ''),
+      badge(r),
+    ),
+  );
+  if (attention) {
+    const q = r.question;
+    const stop = stoppedBudget(r);
+    const pauseMessage = stop
+      ? r.limits[stop.name] > stop.used
+        ? 'Limit updated. Resume when ready.'
+        : labels[stop.name] + ' limit reached'
+      : r.reason;
+    d.append(el('p', 'question', q?.question || pauseMessage || 'Run paused'));
+    if (stop) d.append(budgetEditor(r, stop));
+    if (q) {
+      textLine(d, 'Example', q.example);
+      textLine(d, 'Why it matters', q.reason);
+      textLine(d, 'Context', q.context);
+      textLine(d, 'Recommendation', q.recommendation);
+    }
+    if (
+      ['implement', 'review'].includes(r.stage) &&
+      r.turns >= r.limits.agentTurns &&
+      stop?.name !== 'agentTurns'
+    ) {
+      d.append(budgetEditor(r, { name: 'agentTurns', used: r.turns }));
+    }
+    const box = el('textarea');
+    box.placeholder = q
+      ? 'Your decision…'
+      : 'Additional instructions (optional)…';
+    box.setAttribute('aria-label', 'Instructions for ' + r.ticket);
+    box.maxLength = 16000;
+    const key = keyOf(r),
+      draft = drafts.get(key);
+    box.value = draft?.question === q?.question ? (draft?.text ?? '') : '';
+    box.oninput = () =>
+      drafts.set(key, { question: q?.question, text: box.value });
+    d.append(box);
+    const row = el('div', 'actions');
+    const answer = async (resume) => {
+      if (!box.value.trim()) {
+        if (q || !resume) {
+          box.focus();
+          msg('Enter a response.', true);
+          return;
+        }
+        await control(r, 'resume');
+        return;
+      }
+      await control(r, 'respond', { response: box.value.trim(), resume });
+    };
+    row.append(
+      button(q ? 'Respond & resume' : 'Resume', () => answer(true), 'primary'),
+      button('Save instructions', () => answer(false)),
+      button('Budgets & details', () => details(r), 'link'),
+    );
+    d.append(row);
+  } else {
+    d.append(progress(r));
+    const footer = el('div', 'footer'),
+      currentModel = r.stage === 'review' ? r.models.review :
+        (r.remediating && r.models.remediation) || r.models.implementation;
+    footer.append(
+      el('small', 'muted', [
+        providerLabels[currentModel.provider ?? 'codex'],
+        currentModel.model,
+        currentModel.effort,
+      ].filter(Boolean).join(' · ')),
+    );
+    const controls = el('div', 'actions'),
+      link = renderPR(r);
+    if (link) controls.append(link);
+    controls.append(button('Run details', () => details(r)));
+    footer.append(controls);
+    d.append(footer);
+  }
+  return d;
+}
+function section(id, title, runs, empty) {
+  const root = $(id);
+  if (!runs.length && !empty) {
+    root.replaceChildren();
+    return;
+  }
+  let h = root.querySelector('h2');
+  if (!h) {
+    h = el('h2');
+    root.prepend(h);
+  }
+  h.textContent = title;
+  if (id === '#attention' && runs.length)
+    h.append(el('span', 'tag warm pill-count', runs.length));
+  const kept = new Set([h]);
+  let prev = h;
+  for (const r of runs) {
+    const key = keyOf(r),
+      sig = JSON.stringify(r);
+    let entry = cards.get(key);
+    if (entry?.sig !== sig) {
+      entry = { sig, node: buildCard(r) };
+      cards.set(key, entry);
+    }
+    if (prev.nextElementSibling !== entry.node) prev.after(entry.node);
+    prev = entry.node;
+    kept.add(entry.node);
+  }
+  for (const c of [...root.children]) if (!kept.has(c)) c.remove();
+  if (!runs.length && empty) root.append(el('p', 'empty', empty));
+}
+async function refresh() {
+  const id = ++refreshId;
+  try {
+    const next = await api('/api/runs');
+    if (id !== refreshId) return;
+    state = next;
+    $('#error').hidden = true;
+    $('#new').disabled = !next.projects.length;
+    const att = next.runs.filter(needsInput),
+      running = next.runs.filter(active),
+      past = next.runs.filter((r) => !needsInput(r) && !active(r));
+    $('#count-running').textContent = running.filter(
+      (r) => r.status === 'running',
+    ).length;
+    $('#count-attention').textContent = att.length;
+    $('#count-pr').textContent = past.filter(
+      (r) => r.status === 'done' && renderPR(r),
+    ).length;
+    document.title = (att.length ? '(' + att.length + ') ' : '') + 'Devloop';
+    section('#attention', 'Needs your attention', att);
+    section('#active', 'Active runs', running, 'No active runs.');
+    section(
+      '#prs',
+      'Ready for human review',
+      past.filter((r) => r.status === 'done' && r.pr),
+    );
+    section(
+      '#history',
+      'Finished runs',
+      past.filter((r) => r.status !== 'done' || !r.pr),
+    );
+  } catch (e) {
+    if (id !== refreshId) return;
+    $('#error').hidden = false;
+    $('#error').textContent = 'Could not refresh saved runs. ' + e.message;
+  }
+}
+function budgets(limits) {
+  const section = el('details'),
+    grid = el('div', 'grid'),
+    inputs = {};
+  section.append(el('summary', '', 'Execution budgets'));
+  for (const [k, label] of Object.entries(labels)) {
+    const input = el('input');
+    input.type = 'number';
+    input.min = k === 'infraRetries' ? 0 : 1;
+    input.step = 1;
+    input.value = limits[k] ?? '';
+    inputs[k] = input;
+    grid.append(field(label, input));
+  }
+  section.append(grid);
+  return {
+    section,
+    values() {
+      const out = {};
+      for (const [k, i] of Object.entries(inputs)) {
+        if (i.value !== String(limits[k] ?? '')) {
+          if (!i.value || !i.checkValidity())
+            throw Error('Enter a valid ' + labels[k].toLowerCase());
+          out[k] = Number(i.value);
+        }
+      }
+      return out;
+    },
+  };
+}
+function newRun() {
+  modal('New run');
+  const projects = state.projects;
+  const form = el('form'),
+    project = select(
+      projects.map((p) => p.name),
+      projects[0].name,
+    ),
+    ticket = el('input');
+  ticket.required = true;
+  ticket.placeholder = projects[0].prefixes[0] + '-123';
+  ticket.autocapitalize = 'characters';
+  const top = el('div', 'grid');
+  top.append(field('Project', project), field('Linear ticket', ticket));
+  form.append(top);
+  const settings = el('div');
+  form.append(settings);
+  const resolved = el('p', 'context');
+  form.append(resolved);
+  let getValues;
+  function draw() {
+    const p = projects.find((p) => p.name === project.value);
+    ticket.placeholder = p.prefixes[0] + '-123';
+    settings.replaceChildren();
+    const get = {};
+    for (const [stage, label] of Object.entries(modelStages)) {
+      const m = p.models[stage],
+        grid = el('div', 'grid'),
+        provider = el('select'),
+        model = el('input'),
+        list = el('datalist');
+      if (stage === 'qa') provider.append(new Option('Scripted browser flows', 'scripted'));
+      if (stage === 'remediation' && !p.customRemediation)
+        provider.append(new Option('Use implementation settings', 'inherit'));
+      const defaultProvider = m.provider ?? 'codex';
+      for (const value of new Set([...p.providers, defaultProvider]))
+        provider.append(new Option(providerLabels[value], value));
+      provider.value = stage === 'qa' && !p.qaAgent ? 'scripted' :
+        stage === 'remediation' && !p.customRemediation ? 'inherit' : defaultProvider;
+      list.id = 'suggest-' + stage;
+      model.setAttribute('list', list.id);
+      const effort = select(state.efforts, m.effort ?? 'medium');
+      const modelField = field(label + ' model', model);
+      const effortField = field('Reasoning effort', effort);
+      function drawProvider() {
+        const active = provider.value === 'codex' || provider.value === 'claude';
+        modelField.hidden = !active;
+        effortField.hidden = provider.value !== 'codex';
+        model.required = active;
+        model.value = provider.value === defaultProvider ? m.model : '';
+        model.placeholder = provider.value === 'claude' ? 'Claude model ID' : 'Model ID or alias';
+        list.replaceChildren();
+        const values = Object.values(p.models)
+          .filter((v) => (v.provider ?? 'codex') === provider.value)
+          .map((v) => v.model);
+        if (provider.value === 'codex') values.push(...state.aliases);
+        for (const value of new Set(values)) list.append(new Option(value, value));
+      }
+      provider.onchange = drawProvider;
+      drawProvider();
+      grid.append(
+        field(label + ' provider', provider),
+        modelField,
+        effortField,
+        list,
+      );
+      settings.append(grid);
+      get[stage] = () => ['inherit', 'scripted'].includes(provider.value) ? undefined : ({
+        provider: provider.value,
+        model: model.value.trim(),
+        ...(provider.value === 'codex' && { effort: effort.value }),
+      });
+    }
+    const budget = budgets(p.limits);
+    settings.append(budget.section);
+    getValues = () => {
+      const models = Object.fromEntries(Object.entries(get).map(([stage, read]) => [stage, read()]));
+      return {
+        models,
+        scriptedQA: !models.qa,
+        limits: budget.values(),
+      };
+    };
+    const update = () => {
+      const { models } = getValues();
+      const selection = (m) => [providerLabels[m.provider], m.model].filter(Boolean).join(' ');
+      resolved.textContent = [
+        p.name,
+        'Implementation ' + selection(models.implementation),
+        'Review ' + selection(models.review),
+        'Remediation ' + selection(models.remediation ?? models.implementation),
+        'Browser QA ' + (models.qa ? selection(models.qa) : 'scripted'),
+      ].join(' · ');
+    };
+    settings.oninput = update;
+    settings.onchange = update;
+    update();
+  }
+  project.onchange = draw;
+  draw();
+  const start = el('button', 'primary', 'Start run');
+  start.type = 'submit';
+  const actions = el('div', 'actions');
+  const copy = button('Copy run command', async () => {
+    if (!form.reportValidity()) return;
+    const { models, limits, scriptedQA } = getValues();
+    const args = ['devloop', 'run', ticket.value.trim().toUpperCase(), '--project', project.value];
+    for (const [stage, selection] of Object.entries(models)) {
+      const prefix = stage === 'implementation' ? '' : stage + '-';
+      for (const [key, value] of Object.entries(selection ?? {}))
+        args.push('--' + prefix + key, value);
+    }
+    if (scriptedQA) args.push('--scripted-qa');
+    for (const [key, value] of Object.entries(limits)) args.push('--limit', key + '=' + value);
+    try {
+      const command = args.map((arg) => /^[\w./:=-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+      await navigator.clipboard.writeText(command);
+      msg('Run command copied.');
+    } catch (error) {
+      msg(error.message, true);
+    }
+  });
+  actions.append(start, copy);
+  form.append(actions);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    start.disabled = true;
+    try {
+      await control(
+        { project: project.value, ticket: ticket.value.trim().toUpperCase() },
+        'run',
+        getValues(),
+        true,
+      );
+    } catch (err) {
+      msg(err.message, true);
+    } finally {
+      start.disabled = false;
+    }
+  };
+  body.append(form);
+  ticket.focus();
+}
+$('#new').onclick = newRun;
+function table(rows) {
+  const wrap = el('div', 'usage'),
+    t = el('table');
+  wrap.append(t);
+  const cols = [
+    'Group',
+    'Responses',
+    'Gross input',
+    'Cached input',
+    'Uncached input',
+    'Output',
+    'Uncached + output',
+    'Gross',
+  ];
+  const hr = t.createTHead().insertRow();
+  cols.forEach((c) => hr.append(el('th', '', c)));
+  const tb = t.createTBody();
+  for (const [key, r] of rows) {
+    const tr = tb.insertRow();
+    [
+      key,
+      ...[
+        'responses',
+        'grossInput',
+        'cachedInput',
+        'uncachedInput',
+        'output',
+        'uncachedPlusOutput',
+        'grossTokens',
+      ].map((k) => fmt(r[k])),
+    ].forEach((v) => (tr.insertCell().textContent = v));
+  }
+  return wrap;
+}
+async function details(input) {
+  const r = state.runs.find((v) => keyOf(v) === keyOf(input));
+  if (!r) return;
+  const id = modal(r.ticket + ' · ' + r.project),
+    path =
+      '/api/detail?' +
+      new URLSearchParams({ ticket: r.ticket, project: r.project });
+  body.append(el('p', 'muted', 'Loading…'));
+  try {
+    const data = await api(path);
+    if (modalId !== id) return;
+    const d = data.detail;
+    body.replaceChildren();
+    const line = el('div', 'row');
+    line.append(
+      el('strong', '', badge(r)),
+      el(
+        'small',
+        'muted',
+        d.stage + ' · ' + (d.head?.slice(0, 8) ?? 'Preparing'),
+      ),
+    );
+    body.append(line);
+    if (d.reason) textLine(body, '', d.reason);
+    const controls = el('div', 'actions');
+    const pr = renderPR(r);
+    if (pr) controls.append(pr);
+    if (r.status === 'running' && !r.pauseRequested)
+      controls.append(button('Pause run', () => control(r, 'pause', {}, true)));
+    if (needsInput(r) && !r.question)
+      controls.append(
+        button(
+          r.status === 'blocked' ? 'Retry current stage' : 'Resume run',
+          () => control(r, 'resume', {}, true),
+          'primary',
+        ),
+      );
+    if (!['cancelled', 'done'].includes(r.status))
+      controls.append(
+        button(
+          'Cancel run',
+          () => {
+            if (
+              confirm(
+                'Cancel ' + r.ticket + '? A cancelled run cannot be resumed.',
+              )
+            )
+              control(r, 'cancel', {}, true);
+          },
+          'danger',
+        ),
+      );
+    if (r.status !== 'running')
+      controls.append(button('Delete run', () => {
+        if (confirm('Delete ' + r.ticket + ' from history and remove temporary files? The worktree and Git branches will be kept.'))
+          control(r, 'delete', { confirmed: true }, true);
+      }, 'danger'));
+    controls.append(button('Refresh details', () => details(r), 'link'));
+    body.append(controls);
+    if (d.browserQA) {
+      const qa = d.browserQA;
+      body.append(el('h3', '', 'Browser QA'));
+      textLine(body, '', qa.passed ? 'All required scenarios passed.' : 'Required scenarios remain unverified.');
+      for (const issue of qa.issues) textLine(body, '', issue);
+      for (const scenario of qa.scenarios) {
+        textLine(body, scenario.id, scenario.status);
+        textLine(body, 'Steps', scenario.steps);
+        textLine(body, 'Expected', scenario.expected);
+        textLine(body, 'Observed', scenario.observed ?? 'No recorded observation.');
+      }
+      for (const finding of d.qaAssessment?.findings ?? []) textLine(body, 'Evidence finding', finding);
+      for (const note of d.qaAssessment?.notes ?? []) textLine(body, 'Evidence note', note);
+    }
+    const budget = budgets(d.limits);
+    body.append(budget.section);
+    if (needsInput(r)) {
+      budget.section.append(
+        button('Save budget changes', async () => {
+          try {
+            const limits = budget.values();
+            if (!Object.keys(limits).length) {
+              msg('Choose a budget to change.');
+              return;
+            }
+            if (await control(r, 'budget', { limits })) {
+              await details(r);
+              msg('Budgets saved.');
+            }
+          } catch (e) {
+            msg(e.message, true);
+          }
+        }),
+      );
+    } else {
+      budget.section
+        .querySelectorAll('input')
+        .forEach((i) => (i.disabled = true));
+      if (active(r))
+        budget.section.append(
+          el('small', 'muted', 'Pause to change this run’s budgets.'),
+        );
+    }
+    if (needsInput(r) && r.editsAvailable && r.stage !== 'implement') {
+      const box = el('details');
+      box.append(el('summary', '', 'Request implementation edits'));
+      const input = el('textarea');
+      input.setAttribute('aria-label', 'Requested edits');
+      box.append(
+        input,
+        button('Save edits & resume implementation', () =>
+          control(
+            r,
+            'respond',
+            { response: input.value, resume: true, edits: true },
+            true,
+          ),
+        ),
+      );
+      body.append(box);
+    }
+    body.append(
+      el('h3', '', 'Usage'),
+      el(
+        'p',
+        'muted',
+        fmt(d.primaryBudget.used) +
+          ' / ' +
+          fmt(d.primaryBudget.limit) +
+          ' uncached input + output · ' +
+          d.agentTurns.used +
+          '/' +
+          d.agentTurns.limit +
+          ' launches · ' +
+          d.rounds +
+          '/' +
+          d.limits.reviews +
+          ' reviews · ' +
+          Math.round(d.activeMinutes) +
+          ' min',
+      ),
+    );
+    body.append(
+      table([
+        ['Total', d.usage.total],
+        ...d.usage.byProvider.map((v) => [providerLabels[v.provider], v]),
+        ...d.usage.byStage.map((v) => [v.stage, v]),
+        ...d.usage.byModel.map((v) => [v.model, v]),
+      ]),
+    );
+    if (d.usage.incompleteClaudeInvocations)
+      textLine(body, 'Claude Code', 'Some invocations ended before all usage could be recorded.');
+    if (d.decisions?.length) {
+      const saved = el('details');
+      saved.append(
+        el('summary', '', 'Saved decisions (' + d.decisions.length + ')'),
+      );
+      for (const a of d.decisions) {
+        if (a.question) textLine(saved, 'Question', a.question.question);
+        textLine(saved, 'Answer', a.response);
+      }
+      body.append(saved);
+    }
+    if (d.implementationSummary?.summary) {
+      const sum = el('details');
+      sum.append(
+        el('summary', '', 'Implementation summary'),
+        el('p', 'context', d.implementationSummary.summary),
+      );
+      body.append(sum);
+    }
+    body.append(el('h3', '', 'Execution log'));
+    const log = el('pre', 'log'),
+      more = button('Load older events', async () => {
+        try {
+          more.disabled = true;
+          const older = await api(path + '&before=' + cursor);
+          if (modalId === id) append(older);
+        } catch (e) {
+          msg(e.message, true);
+        } finally {
+          more.disabled = false;
+        }
+      });
+    let cursor;
+    function append(page) {
+      cursor = page.older;
+      log.textContent += page.logs
+        .map((e) => e.time + '  ' + e.stage + '  ' + e.payload + '\n')
+        .join('');
+      more.hidden = !cursor;
+    }
+    body.append(log, more);
+    append(data);
+  } catch (e) {
+    if (id === modalId) body.textContent = e.message;
+  }
+}
+refresh();
+setInterval(() => {
+  if (!document.hidden) refresh();
+}, 3000);
+// Keep the attention badge current even while another tab has focus.
+setInterval(() => {
+  if (document.hidden) refresh();
+}, 8000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refresh();
+});

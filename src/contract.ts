@@ -1,0 +1,65 @@
+import { z } from 'zod';
+export const humanQuestion = z.strictObject({
+  kind: z.enum(['ambiguity', 'product_decision', 'dependency']),
+  question: z.string().trim().min(1),
+  context: z.string().trim().min(1),
+  example: z.string().trim().min(1),
+  reason: z.string().trim().min(1),
+  recommendation: z.string().trim().min(1),
+});
+export type HumanQuestion = z.infer<typeof humanQuestion>;
+const browserScenarioId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const browserScenarios = z.array(
+  z.strictObject({
+    id: browserScenarioId,
+    steps: z.string().trim().min(1).max(500),
+    expected: z.string().trim().min(1).max(500),
+  }),
+);
+export type BrowserScenario = z.infer<typeof browserScenarios>[number];
+export const browserObservation = z.strictObject({
+  id: browserScenarioId,
+  status: z.enum(['passed', 'failed', 'blocked']),
+  observed: z.string().trim().min(1).max(1000),
+});
+export type BrowserObservation = z.infer<typeof browserObservation>;
+export const review = z.strictObject({
+  summary: z.string().min(1),
+  humanInput: humanQuestion.nullable().optional(),
+  findings: z.array(
+    z.strictObject({
+      kind: z.enum(['blocking', 'optional', 'dependency']),
+      severity: z.enum(['high', 'medium', 'low']),
+      file: z.string().min(1),
+      line: z.int().positive().nullable(),
+      explanation: z.string().min(1),
+      remediation: z.string().min(1),
+    }),
+  ),
+  humanQA: z.array(z.string()),
+  browserScenarios: browserScenarios.optional(),
+});
+export const implementation = z.strictObject({
+  summary: z.string().min(1),
+  humanInput: humanQuestion.nullable().optional(),
+  decisions: z.array(z.string()),
+  limitations: z.array(z.string()),
+  dependencies: z.array(z.string()).optional(),
+  browserScenarios: browserScenarios.optional(),
+});
+export type Review = z.infer<typeof review>;
+export type Implementation = z.infer<typeof implementation>;
+export const qaAssessment = z.strictObject({
+  notes: z.array(z.string().min(1).max(1000)).max(20),
+  findings: z.array(z.string().min(1).max(1000)).max(20),
+});
+export type WorkerRole = 'implementation' | 'review' | 'qa';
+export function resultContract(role: WorkerRole) {
+  if (role === 'qa') return qaAssessment;
+  return (role === 'review' ? review : implementation).required();
+}
+export class Human extends Error {}
+export class Unresolved extends Human {}
+export class Infrastructure extends Error {}
+export const emit = (v: unknown) =>
+  process.stdout.write(JSON.stringify(v) + '\n');

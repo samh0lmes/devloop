@@ -1,0 +1,336 @@
+import type { actions } from './actions.ts';
+import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
+import { awaitInput } from './human.ts';
+import { Human, Unresolved, Infrastructure, type Review } from './contract.ts';
+import { Store, type Stage, type Run, type Check } from './state.ts';
+import { setTimeout as wait } from 'node:timers/promises';
+type Actions = ReturnType<typeof actions>;
+const following: Partial<Record<Stage, Stage>> = {
+  preflight: 'fetch',
+  fetch: 'prepare',
+  prepare: 'setup',
+  setup: 'implement',
+  implement: 'snapshot',
+};
+function fix(r: Run, feedback: string) {
+  r.remediating = true;
+  r.feedback = feedback;
+  r.approval = undefined;
+  r.verified = undefined;
+  r.implementationAttempt = undefined;
+  return 'implement' as const;
+}
+function dependencyQuestion(dependencies: string[]) {
+  return {
+    kind: 'dependency' as const,
+    question:
+      'Should the affected work wait for the prerequisite while the remaining checks continue?',
+    example:
+      'Reported prerequisite: ' +
+      dependencies[0] +
+      ' With a deferral, the affected check would be listed as blocked in the verification report.',
+    recommendation:
+      'Record the affected work as blocked and continue independent checks. This keeps the current ticket within scope.',
+    context: dependencies.join(' '),
+    reason:
+      'The affected behavior cannot be verified until the prerequisite is available.',
+  };
+}
+function afterReview(r: Run): Stage {
+  const findings = r.review!.findings;
+  const blocking = findings.filter((f) => f.kind === 'blocking');
+  const dependencies = findings
+    .filter((f) => f.kind === 'dependency')
+    .map((f) => f.explanation);
+  if (dependencies.length) {
+    if (blocking.length) r.stage = fix(r, JSON.stringify(blocking));
+    awaitInput(r, dependencyQuestion(dependencies));
+    return r.stage;
+  }
+  if (blocking.length) return fix(r, JSON.stringify(blocking));
+  r.approval = r.head;
+  return 'checks';
+}
+async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
+  switch (r.stage) {
+    case 'snapshot': {
+      const prior = r.head;
+      await a.snapshot();
+      if (r.head && r.head === prior && prior !== r.base) {
+        r.stage = 'implement';
+        r.implementationAttempt = undefined;
+        awaitInput(r, {
+          kind: 'ambiguity',
+          question: 'How should implementation address the findings on the unchanged revision?',
+          context: r.feedback?.slice(0, 1000) || 'The worktree still matches the previous snapshot.',
+          example: 'If a browser assertion failed, describe the UI behavior to correct or identify the missing fixture.',
+          reason: 'The implementation attempt produced no new revision to review.',
+          recommendation: 'Clarify the remaining change or prerequisite before spending another agent turn.',
+        });
+        return 'implement';
+      }
+      return 'review';
+    }
+    case 'implement':
+    case 'review': {
+      const history = db.completedReviews(r);
+      r.rounds = history.length;
+      if (r.stage === 'review') {
+        // A verdict can only resume the review stage in which it was recorded.
+        const previous = db.stageResult<{
+          result: Review;
+          decisionCount?: number;
+        }>(r, 'review');
+        if (
+          previous &&
+          (previous.decisionCount ?? 0) === (r.decisions?.length ?? 0)
+        ) {
+          r.review = previous.result;
+          return afterReview(r);
+        }
+      } else {
+        const saved = db.stageResult<{ decisionCount: number }>(r, 'implementation_result');
+        if (saved?.decisionCount === (r.decisions?.length ?? 0)) {
+          return afterImplementation(r);
+        }
+      }
+      threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
+      threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
+      try {
+        if (r.stage === 'implement') await a.checkImplementationRunner();
+        else await a.checkReviewRunner();
+      } catch (e) {
+        throw new Infrastructure(
+          r.stage + ' runner check failed: ' + (e as Error).message,
+        );
+      }
+      r.turns++;
+      if (r.stage === 'review') r.rounds++;
+      else r.implementationAttempt ??= r.turns;
+      threshold(r, db, 'reviews', r.rounds, r.limits.reviews, false);
+      threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, false);
+      db.save(r, 'reserve_agent_turn', {
+        turn: r.turns,
+        round: r.rounds,
+        attempt: r.stage === 'implement' ? r.implementationAttempt : r.turns,
+        head: r.head,
+      });
+      if (r.stage === 'implement') {
+        r.approval = undefined;
+        r.verified = undefined;
+        await a.implement();
+        db.save(r, 'implementation_result', {
+          base: r.base,
+          head: r.head,
+          decisionCount: r.decisions?.length ?? 0,
+        });
+        return afterImplementation(r);
+      }
+      r.review = await a.review();
+      const dependencies = r.review.findings.filter(
+        (f) => f.kind === 'dependency',
+      );
+      if (
+        r.review.humanInput ||
+        (dependencies.length &&
+          !r.review.findings.some((f) => f.kind === 'blocking'))
+      ) {
+        awaitInput(
+          r,
+          r.review.humanInput ??
+            dependencyQuestion(dependencies.map((f) => f.explanation)),
+        );
+        return 'review';
+      }
+      const previous = history.at(-1);
+      const decisionCount = r.decisions?.length ?? 0;
+      if (previous && (previous.decisionCount ?? 0) === decisionCount) {
+        const scenarios = r.review.browserScenarios ?? [];
+        const ids = new Set(scenarios.map(({ id }) => id));
+        const omitted = previous.result.browserScenarios?.filter(
+          ({ id }) => !ids.has(id),
+        );
+        if (omitted?.length)
+          r.review.browserScenarios = [...scenarios, ...omitted];
+      }
+      delete r.reviewThread;
+      db.save(r, 'review', {
+        decisionCount,
+        base: r.base,
+        head: r.head,
+        result: r.review,
+        round: r.rounds,
+      });
+      return afterReview(r);
+    }
+    case 'checks': {
+      if (!r.head || r.approval !== r.head)
+        throw new Human('Review approval is stale');
+      const saved = db.stageResult<{ results: Check[]; decisionCount?: number }>(
+        r, 'checks',
+      );
+      const resumed = saved && (
+        saved.decisionCount === undefined ||
+        saved.decisionCount === (r.decisions?.length ?? 0)
+      );
+      if (resumed) r.checks = saved.results;
+      else {
+        r.checks = await a.checks();
+        db.save(r, 'checks', {
+          base: r.base,
+          head: r.head,
+          decisionCount: r.decisions?.length ?? 0,
+          results: r.checks,
+        });
+      }
+      if (!r.checks.length)
+        throw new Human('No verification commands completed');
+      const failed = r.checks.filter((c) => c.exit !== 0);
+      if (failed.length) return fix(r, JSON.stringify(failed));
+      r.verified = r.head;
+      return 'publish';
+    }
+    case 'publish':
+      if (!r.head || r.head !== r.verified || r.head !== r.approval)
+        throw new Human('Missing revision-bound evidence');
+      r.pr = await a.publish();
+      return 'ci';
+    case 'ci': {
+      const failure = await a.ci();
+      if (failure) return fix(r, failure);
+      return 'teardown';
+    }
+    case 'teardown':
+      await a.teardown();
+      return r.pr ? 'handoff' : 'publish';
+    case 'handoff':
+      await a.handoff();
+      return 'done';
+    case 'done':
+      return 'done';
+    default:
+      await a[r.stage]();
+      return following[r.stage]!;
+  }
+}
+function afterImplementation(r: Run): Stage {
+  if (r.summary?.humanInput || r.summary?.dependencies?.length) {
+    awaitInput(
+      r,
+      r.summary.humanInput ?? dependencyQuestion(r.summary.dependencies!),
+    );
+    return 'implement';
+  }
+  return 'snapshot';
+}
+export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
+  if (
+    r.pendingInput ||
+    r.status === 'awaiting_human_input' ||
+    r.status === 'done' ||
+    r.status === 'cancelled' ||
+    r.status === 'blocked'
+  )
+    return;
+  const interrupted = r.inflight;
+  // Start a fresh activation; time between heartbeats and a crashed owner's exit is unknown.
+  const activated = Date.now();
+  r.clockAt = activated;
+  r.deadline = activated + r.limits.minutes * 60000 - (r.activeMs ?? 0);
+  r.status = 'running';
+  delete r.failureKind;
+  r.reason = '';
+  try {
+    if (db.cancelled(r.key)) throw Error('Interrupted');
+    if (interrupted) await a.recover();
+    reconcile(r, db);
+    delete r.limitStop;
+    r.deadline = r.clockAt! + r.limits.minutes * 60000 - (r.activeMs ?? 0);
+    if (interrupted) {
+      db.save(r, 'recover_interrupted_stage');
+    }
+    while (r.stage !== 'done') {
+      if (db.cancelled(r.key) || db.pauseRequested(r.key) || s.aborted)
+        throw Error('Interrupted');
+      checkUsage(r, db);
+      threshold(
+        r,
+        db,
+        'minutes',
+        Math.max(0, r.limits.minutes - (r.deadline - Date.now()) / 60000),
+        r.limits.minutes,
+        true,
+      );
+      r.inflight = true;
+      if (!db.save(r, 'start', { head: r.head })) throw Error('Interrupted');
+      try {
+        const before = r.stage;
+        const next = await step(r, a, db);
+        if (db.cancelled(r.key) || db.pauseRequested(r.key) || s.aborted)
+          throw Error('Interrupted');
+        if (r.pendingInput) return;
+        r.stage = next;
+        r.inflight = false;
+        db.save(r, 'completed_stage', { previous: before, head: r.head });
+      } catch (e) {
+        if (
+          e instanceof Human ||
+          e instanceof Infrastructure ||
+          e instanceof BudgetPause ||
+          s.aborted ||
+          db.pauseRequested(r.key) ||
+          db.cancelled(r.key)
+        )
+          throw e;
+        r.reason = (e as Error).message;
+        db.save(r, 'infrastructure_failure', { message: r.reason });
+        if (r.retries >= r.limits.infraRetries)
+          throw new Infrastructure(
+            'Infrastructure retry limit reached: ' + r.reason,
+          );
+        r.retries++;
+        db.save(r, 'retry', { attempt: r.retries });
+        await wait(250 * 2 ** Math.min(r.retries, 5), undefined, { signal: s });
+        await a.recover();
+      }
+    }
+    r.status = 'done';
+    r.reason = '';
+  } catch (err) {
+    const e =
+      r.clockAt !== undefined &&
+      Date.now() >= r.deadline &&
+      !db.cancelled(r.key)
+        ? new BudgetPause(r, 'minutes', r.limits.minutes, r.limits.minutes)
+        : err;
+    const paused = db.pauseRequested(r.key);
+    r.reason = paused ? 'Paused by user' : (e as Error).message;
+    if (e instanceof BudgetPause) r.limitStop = e.detail;
+    r.failureKind =
+      e instanceof BudgetPause
+        ? 'budget'
+        : paused || s.aborted || db.cancelled(r.key)
+          ? 'interruption'
+          : e instanceof Unresolved
+            ? 'implementation'
+            : e instanceof Human
+              ? 'decision'
+              : 'infrastructure';
+    r.status = db.cancelled(r.key)
+      ? 'cancelled'
+      : paused || s.aborted || e instanceof BudgetPause
+        ? 'paused'
+        : 'blocked';
+  } finally {
+    if (r.clockAt !== undefined) {
+      r.activeMs = (r.activeMs ?? 0) + Math.max(0, Date.now() - r.clockAt);
+      delete r.clockAt;
+    }
+    if (db.cancelled(r.key)) db.finishCancellation(r);
+    else if (!db.save(r, r.status, {
+      reason: r.reason,
+      limit: r.limitStop,
+      question: r.pendingInput,
+    })) db.finishCancellation(r);
+  }
+}

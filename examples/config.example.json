@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "aliases": {
+    "sol": "gpt-6.2-sol",
+    "astra": "gpt-6.2-astra"
+  },
+  "models": {
+    "implementation": {
+      "model": "sol",
+      "effort": "medium"
+    },
+    "review": {
+      "model": "sol",
+      "effort": "medium"
+    },
+    "qa": {
+      "model": "sol",
+      "effort": "medium"
+    }
+  },
+  "limits": {
+    "uncachedPlusOutput": 5000000,
+    "tokens": 300000000,
+    "outputTokens": 500000,
+    "responsesPerAttempt": 50,
+    "reviews": 3,
+    "minutes": 90,
+    "infraRetries": 2,
+    "agentTurns": 25,
+    "commandSeconds": 900
+  },
+  "projects": {
+    "demo": {
+      "linear": {
+        "workspaceId": "example-workspace-id",
+        "teamIds": [
+          "example-team-id"
+        ],
+        "prefixes": [
+          "DEMO"
+        ],
+        "authEnv": "DEMO_LINEAR_TOKEN"
+      },
+      "github": {
+        "repo": "example-org/example-app",
+        "account": "example-user"
+      },
+      "repoPath": "/absolute/path/to/demo",
+      "base": "main",
+      "instructions": "Follow repository AGENTS.md and existing conventions. Keep changes scoped to the ticket.",
+      "image": "devloop-runner:local",
+      "codex": {
+        "apiKeyEnv": "DEMO_CODEX_KEY"
+      },
+      "setup": [],
+      "teardown": [],
+      "checks": [
+        {
+          "name": "Unit tests",
+          "argv": [
+            "npm",
+            "test"
+          ]
+        }
+      ],
+      "browser": {
+        "paths": [
+          "app/javascript/",
+          "src/components/"
+        ],
+        "labels": [
+          "browser-qa"
+        ],
+        "start": [],
+        "flows": []
+      }
+    }
+  }
+}

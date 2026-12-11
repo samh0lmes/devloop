@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { assessBrowserEvidence, browserQAPassed } from '../src/browser-evidence.ts';
+import type { BrowserObservation } from '../src/contract.ts';
+import type { Run } from '../src/state.ts';
+
+const plan = [
+  { id: 'details', steps: 'Open invoice 42', expected: 'Invoice 42 is shown' },
+  { id: 'keyboard', steps: 'Focus the first row and press Enter', expected: 'Invoice 17 is shown' },
+];
+const report = (id: string, status: BrowserObservation['status'], observed: string) =>
+  'DEVLOOP_QA ' + JSON.stringify({ id, status, observed });
+const details = report('details', 'passed', 'Heading Invoice 42 appeared');
+const keyboard = report('keyboard', 'passed', 'Heading Invoice 17 appeared');
+
+test('browser promotion requires complete, unique observations for the reviewed head and plan', () => {
+  const r = { head: 'approved', browserNeeded: true, review: { browserScenarios: plan } } as Run;
+  for (const stdout of [
+    '',
+    details,
+    details + '\n' + report('keyboard', 'passed', ' '),
+    details + '\n' + keyboard + '\n' + keyboard,
+    details + '\n' + keyboard + '\n' + report('other', 'passed', 'OK'),
+    details + '\n' + report('keyboard', 'blocked', 'Missing fixture'),
+  ]) {
+    r.browserEvidence = assessBrowserEvidence('approved', plan, stdout);
+    assert.equal(browserQAPassed(r), false, stdout);
+  }
+  const all = details + '\n' + keyboard;
+  r.browserEvidence = assessBrowserEvidence('approved', plan, all);
+  assert.equal(browserQAPassed(r), true);
+  r.head = 'changed';
+  assert.equal(browserQAPassed(r), false);
+  r.head = 'approved';
+  r.review!.browserScenarios = plan.map((s) => ({ ...s, expected: 'A new expectation' }));
+  assert.equal(browserQAPassed(r), false);
+});
+
+test('a failed scenario remains actionable when the flow also reports a pass', () => {
+  const evidence = assessBrowserEvidence(
+    'approved', plan, [details, keyboard, report('details', 'failed', 'Invoice 76 appeared')].join('\n'),
+  );
+  assert.equal(evidence.scenarios[0].status, 'failed');
+  assert.match(evidence.scenarios[0].observed!, /Invoice 76/);
+  assert.ok(evidence.issues.length);
+});

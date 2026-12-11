@@ -1,0 +1,9 @@
+node_modules/
+.devloop/
+.env
+.env.*
+auth.json
+*.sqlite*
+*.jsonl
+test-results/
+playwright-report/

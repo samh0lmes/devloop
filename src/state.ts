@@ -1,0 +1,376 @@
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { Project, Limits, StageModels } from './config.ts';
+import { sendMacNotification, runNotice } from './notify.ts';
+import { tryLease } from './leases.ts';
+import { privateJSON, protectProject, redact } from './redact.ts';
+import type {
+  BrowserObservation,
+  BrowserScenario,
+  HumanQuestion,
+  Implementation,
+  Review,
+} from './contract.ts';
+export type Stage =
+  | 'preflight'
+  | 'fetch'
+  | 'prepare'
+  | 'setup'
+  | 'implement'
+  | 'snapshot'
+  | 'review'
+  | 'checks'
+  | 'teardown'
+  | 'publish'
+  | 'ci'
+  | 'handoff'
+  | 'done';
+export type Ticket = {
+  identifier: string;
+  title: string;
+  description: string;
+  url: string;
+  labels: string[];
+  comments: string[];
+  links: unknown[];
+};
+export type Check = { name: string; exit: number; output: string };
+export type BrowserEvidence = {
+  head: string;
+  scenarios: (BrowserScenario & {
+    status: BrowserObservation['status'] | 'unverified';
+    observed?: string;
+  })[];
+  issues: string[];
+};
+export interface Run {
+  failureKind?:
+    | 'budget'
+    | 'interruption'
+    | 'implementation'
+    | 'decision'
+    | 'infrastructure';
+  id: string;
+  key: string;
+  project: string;
+  p: Project;
+  limits: Limits;
+  models: StageModels;
+  stage: Stage;
+  pendingInput?: HumanQuestion & { stage: Stage; head?: string };
+  decisions?: {
+    question?: Run['pendingInput'];
+    response: string;
+    at: string;
+    stage: Stage;
+    head?: string;
+  }[];
+  implementationDecisionCount?: number;
+  remediating?: boolean;
+  remediationSession?: string;
+  qaAgent?: boolean;
+  qaAssessment?: { head: string; notes: string[]; findings: string[] };
+  qaThread?: { id: string; turn: number; head: string };
+  reviewThread?: { id: string; turn: number; head: string };
+  status:
+    | 'awaiting_human_input'
+    | 'ready'
+    | 'running'
+    | 'paused'
+    | 'blocked'
+    | 'cancelled'
+    | 'done';
+  started: number;
+  deadline: number;
+  rounds: number;
+  turns: number;
+  tokens: number;
+  ledgerVersion?: 1;
+  activeMs?: number;
+  clockAt?: number;
+  implementationAttempt?: number;
+  limitStop?: {
+    metric: string;
+    used: number;
+    limit: number;
+    stage: Stage;
+    attempt?: number;
+  };
+  warnings?: Record<string, number>;
+
+  retries: number;
+  inflight: boolean;
+  reason: string;
+  publishedHead?: string;
+  ci?: {
+    head: string;
+    workflow: string;
+    intentAt?: number;
+    allowRedispatch?: boolean;
+    id?: number;
+    url?: string;
+    conclusion?: string;
+  };
+  browserEvidence?: BrowserEvidence;
+  reviewerRequested?: string;
+  assignedTo?: string;
+  branch: string;
+  dir: string;
+  ticket?: Ticket;
+  base?: string;
+  head?: string;
+  session?: string;
+  summary?: Implementation;
+  approval?: string;
+  verified?: string;
+  review?: Review;
+  checks?: Check[];
+  feedback?: string;
+  pr?: string;
+  browserNeeded?: boolean;
+}
+export function newRun(
+  root: string,
+  name: string,
+  key: string,
+  p: Project,
+  models: StageModels,
+  limits: Limits,
+): Run {
+  const id = randomUUID(),
+    started = Date.now();
+  return {
+    id,
+    key,
+    project: name,
+    p,
+    limits,
+    models,
+    stage: 'preflight',
+    status: 'ready',
+    started,
+    deadline: started + limits.minutes * 60000,
+    rounds: 0,
+    turns: 0,
+    tokens: 0,
+    ledgerVersion: 1,
+    activeMs: 0,
+    retries: 0,
+    inflight: false,
+    reason: '',
+    branch: 'devloop/' + key.toLowerCase() + '-' + id.slice(0, 8),
+    dir: join(root, name, 'runs', id),
+  };
+}
+export class Store {
+  db: DatabaseSync;
+  path: string;
+  constructor(path: string, readOnly = false) {
+    this.path = path;
+    if (readOnly) {
+      this.db = new DatabaseSync(join(path, 'state.sqlite'), {
+        readOnly: true,
+      });
+      this.db.exec('PRAGMA busy_timeout=3000');
+      return;
+    }
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(path, 'state.sqlite'));
+    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS runs(ticket TEXT PRIMARY KEY,data TEXT NOT NULL,cancel INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS responses(
+      run TEXT NOT NULL, thread TEXT NOT NULL, response TEXT NOT NULL, codex_turn TEXT NOT NULL,
+      stage TEXT NOT NULL, model TEXT NOT NULL, attempt INTEGER NOT NULL,
+      input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL,
+      PRIMARY KEY(run,thread,response));
+    CREATE INDEX IF NOT EXISTS response_turn ON responses(run,thread,codex_turn);
+    CREATE TABLE IF NOT EXISTS events(n INTEGER PRIMARY KEY,ticket TEXT,time TEXT,stage TEXT,payload TEXT);`);
+  }
+  lock(key?: string) {
+    if (key) {
+      if (existsSync(join(this.path, 'runner.lock.sqlite'))) this.lock()();
+      const release = tryLease(join(this.path, 'leases'), key);
+      if (!release) throw Error('A worker already owns ' + key);
+      return release;
+    }
+    // A separate SQLite connection/file owns the foreground lease. The OS releases it on exit.
+    const lease = new DatabaseSync(join(this.path, 'runner.lock.sqlite'));
+    try {
+      lease.exec('PRAGMA busy_timeout=300; BEGIN IMMEDIATE');
+    } catch {
+      lease.close();
+      throw Error('A previous-version worker still owns this project');
+    }
+    return () => lease.close();
+  }
+  load(key: string): Run | undefined {
+    const row = this.db
+      .prepare('SELECT data FROM runs WHERE ticket=?')
+      .get(key);
+    if (!row) return;
+    const run = JSON.parse(String(row.data)) as Run;
+    protectProject(run.p);
+    return run;
+  }
+  all(): Run[] {
+    return this.db
+      .prepare('SELECT data FROM runs')
+      .all()
+      .map((r) => {
+        const run = JSON.parse(String(r.data)) as Run;
+        protectProject(run.p);
+        return run;
+      });
+  }
+  pauseRequested(key: string) {
+    return (
+      this.db.prepare('SELECT cancel FROM runs WHERE ticket=?').get(key)
+        ?.cancel === 2
+    );
+  }
+  requestPause(key: string, id?: string) {
+    this.db
+      .prepare(
+        "UPDATE runs SET cancel=2 WHERE ticket=? AND cancel=0 AND json_extract(data,'$.status')='running' AND (? IS NULL OR json_extract(data,'$.id')=?)",
+      )
+      .run(key, id ?? null, id ?? null);
+  }
+  clearPause(key: string) {
+    this.db
+      .prepare('UPDATE runs SET cancel=0 WHERE ticket=? AND cancel=2')
+      .run(key);
+  }
+  cancelled(key: string) {
+    return (
+      this.db.prepare('SELECT cancel FROM runs WHERE ticket=?').get(key)
+        ?.cancel === 1
+    );
+  }
+  cancel(key: string, id?: string) {
+    return this.db.prepare(
+      "UPDATE runs SET cancel=1 WHERE ticket=? AND json_extract(data,'$.status')<>'done' AND (? IS NULL OR json_extract(data,'$.id')=?)",
+    ).run(key, id ?? null, id ?? null).changes > 0;
+  }
+  delete(r: Run) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.db.prepare("DELETE FROM runs WHERE ticket=? AND json_extract(data,'$.id')=?")
+        .run(r.key, r.id).changes) throw Error('Run changed. Refresh and try again.');
+      this.db.prepare('DELETE FROM events WHERE ticket=?').run(r.key);
+      this.db.prepare('DELETE FROM responses WHERE run=?').run(r.id);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  heartbeat(r: Run) {
+    const now = Date.now();
+    if (r.clockAt === undefined || now - r.clockAt < 1000) return;
+    r.activeMs = (r.activeMs ?? 0) + Math.max(0, now - r.clockAt);
+    r.clockAt = now;
+    this.db
+      .prepare("UPDATE runs SET data=? WHERE ticket=? AND cancel<>1 AND json_extract(data,'$.id')=?")
+      .run(privateJSON(r), r.key, r.id);
+  }
+  save(r: Run, event: string, data: unknown = {}) {
+    protectProject(r.p);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (event !== 'cancelled' && this.cancelled(r.key)) {
+        this.db.exec('ROLLBACK');
+        return false;
+      }
+      this.db
+        .prepare(
+          'INSERT INTO runs(ticket,data) VALUES(?,?) ON CONFLICT(ticket) DO UPDATE SET data=excluded.data',
+        )
+        .run(r.key, privateJSON(r));
+      this.db
+        .prepare(
+          'INSERT INTO events(ticket,time,stage,payload) VALUES(?,?,?,?)',
+        )
+        .run(
+          r.key,
+          new Date().toISOString(),
+          r.stage,
+          privateJSON({ event, ...Object(data) }),
+        );
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+    const notice = runNotice(r, event);
+    if (notice) {
+      const error = sendMacNotification({ title: redact(notice.title), body: redact(notice.body) });
+      if (error)
+        this.db
+          .prepare(
+            'INSERT INTO events(ticket,time,stage,payload) VALUES(?,?,?,?)',
+          )
+          .run(
+            r.key,
+            new Date().toISOString(),
+            r.stage,
+            JSON.stringify({ event: 'notification_failed', message: error }),
+          );
+    }
+    return true;
+  }
+  finishCancellation(r: Run) {
+    const saved = this.load(r.key);
+    if (!saved || saved.id !== r.id) throw Error('Run changed during cancellation');
+    const cancelled: Run = {
+      ...saved,
+      status: 'cancelled',
+      reason: 'Cancelled by user',
+      failureKind: 'interruption',
+      activeMs: r.activeMs ?? saved.activeMs,
+    };
+    delete cancelled.clockAt;
+    delete cancelled.pendingInput;
+    this.save(cancelled, 'cancelled');
+    Object.assign(r, cancelled);
+    delete r.clockAt;
+    delete r.pendingInput;
+  }
+  completedReviews(
+    r: Run,
+  ): { head: string; result: Review; decisionCount?: number }[] {
+    return this.db
+      .prepare(
+        "SELECT payload FROM events WHERE ticket=? AND stage='review' AND json_extract(payload,'$.event')='review' AND json_extract(payload,'$.base')=? ORDER BY n",
+      )
+      .all(r.key, r.base ?? '')
+      .map((row) => JSON.parse(String(row.payload)));
+  }
+  stageResult<T>(r: Run, event: 'implementation_result' | 'review' | 'checks'): T | undefined {
+    const row = this.db.prepare(`
+      SELECT payload FROM events
+      WHERE ticket=? AND stage=? AND json_extract(payload,'$.event')=?
+        AND n > COALESCE((
+          SELECT max(n) FROM events WHERE ticket=? AND stage=?
+            AND (
+              json_extract(payload,'$.event') IN ('completed_stage','human_response')
+              OR (json_extract(payload,'$.event')='manual_retry'
+                AND json_extract(payload,'$.previous')<>stage)
+            )
+        ), 0)
+      ORDER BY n DESC LIMIT 1`
+    ).get(r.key, r.stage, event, r.key, r.stage);
+    if (!row) return;
+    const saved = JSON.parse(String(row.payload));
+    if (saved.base !== r.base || saved.head !== r.head) return;
+    return saved as T;
+  }
+  logs(key: string) {
+    return this.db
+      .prepare(
+        'SELECT time,stage,payload FROM events WHERE ticket=? ORDER BY n',
+      )
+      .all(key);
+  }
+}
