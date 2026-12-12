@@ -52,7 +52,25 @@ const control = z.strictObject({
   edits: z.boolean().optional(),
   limits: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
+function latestReview(r: Run, db: Store) {
+  const entry = db.completedReviews(r).at(-1);
+  if (!entry) return;
+  const { round, head, result } = entry;
+  const counts = { blocking: 0, dependency: 0, optional: 0 };
+  for (const finding of result.findings) counts[finding.kind]++;
+  return {
+    round,
+    head,
+    current: head === r.head && (entry.decisionCount ?? 0) === (r.decisions?.length ?? 0),
+    summary: result.summary,
+    counts,
+    findings: result.findings,
+  };
+}
 function summary(r: Run, db: Store) {
+  const review = ['paused', 'blocked', 'awaiting_human_input'].includes(r.status)
+    ? latestReview(r, db)
+    : undefined;
   return {
     ticket: r.key,
     project: r.project,
@@ -66,6 +84,13 @@ function summary(r: Run, db: Store) {
     kind: r.failureKind,
     limits: r.limits,
     rounds: r.rounds,
+    latestReview: review && {
+      round: review.round,
+      head: review.head,
+      current: review.current,
+      summary: review.summary,
+      counts: review.counts,
+    },
     turns: r.turns,
     models: r.models,
     remediating: r.remediating,
@@ -197,6 +222,7 @@ export function dashboardServer(root: string) {
             if (more) logs.pop();
             return {
               detail: show(r, db),
+              latestReview: latestReview(r, db),
               logs,
               older: more ? logs.at(-1)?.n : null,
             };

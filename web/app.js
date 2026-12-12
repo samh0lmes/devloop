@@ -233,6 +233,71 @@ function textLine(node, label, text) {
   p.append(el('strong', '', label + ' '), document.createTextNode(text));
   node.append(p);
 }
+const findingLabels = {
+  blocking: ['Blocker', 'blockers'],
+  dependency: ['Dependency', 'dependencies'],
+  optional: ['Cleanup', 'cleanup items'],
+};
+function reviewOverview(review, showFindings = false) {
+  const section = el('section', 'review-overview');
+  const round = review.round ? 'Review ' + review.round : 'Latest review';
+  const revision = review.head ? ' · ' + review.head.slice(0, 8) : '';
+  section.append(el('h4', '', round + revision));
+  if (!review.current)
+    section.append(el('p', 'muted context', 'This review covers an earlier revision or set of decisions.'));
+  section.append(el('p', 'context', review.summary));
+  const counts = el('div', 'row review-counts');
+  for (const [kind, [label, plural]] of Object.entries(findingLabels)) {
+    const count = review.counts[kind];
+    if (!count && kind !== 'blocking') continue;
+    const singular = kind === 'optional' ? 'Cleanup item' : label;
+    counts.append(el('span', count && kind === 'blocking' ? 'tag warm' : 'tag',
+      count + ' ' + (count === 1 ? singular.toLowerCase() : plural)));
+  }
+  section.append(counts);
+  if (showFindings && review.findings.length) {
+    const list = el('ul', 'review-findings');
+    for (const [kind, [label]] of Object.entries(findingLabels)) {
+      for (const finding of review.findings.filter((item) => item.kind === kind)) {
+        const item = el('li');
+        const header = el('div', 'row');
+        header.append(
+          el('span', kind === 'blocking' ? 'tag warm' : 'tag', label),
+          el('small', 'muted', finding.file + (finding.line ? ':' + finding.line : '') + ' · ' + finding.severity),
+        );
+        item.append(header, el('p', 'context', finding.explanation));
+        textLine(item, 'Suggested fix', finding.remediation);
+        list.append(item);
+      }
+    }
+    section.append(list);
+  }
+  return section;
+}
+function reviewFromLogs(logs, detail) {
+  // Old dashboard processes serve updated assets before their API is restarted.
+  for (const row of logs) {
+    let event;
+    try {
+      event = JSON.parse(row.payload);
+    } catch {
+      continue;
+    }
+    if (event.event !== 'review' || !event.result) continue;
+    const { summary, findings } = event.result;
+    const counts = { blocking: 0, dependency: 0, optional: 0 };
+    for (const finding of findings) counts[finding.kind]++;
+    return {
+      round: event.round,
+      head: event.head,
+      current: event.head === detail.head &&
+        (event.decisionCount ?? 0) === (detail.decisions?.length ?? 0),
+      summary,
+      counts,
+      findings,
+    };
+  }
+}
 function buildCard(r) {
   const attention = needsInput(r),
     d = el('article', 'card' + (attention ? ' attention-card' : '')),
@@ -257,6 +322,7 @@ function buildCard(r) {
         : labels[stop.name] + ' limit reached'
       : r.reason;
     d.append(el('p', 'question', q?.question || pauseMessage || 'Run paused'));
+    if (r.latestReview) d.append(reviewOverview(r.latestReview));
     if (stop) d.append(budgetEditor(r, stop));
     if (q) {
       textLine(d, 'Example', q.example);
@@ -658,6 +724,8 @@ async function details(input) {
       }, 'danger'));
     controls.append(button('Refresh details', () => details(r), 'link'));
     body.append(controls);
+    const review = data.latestReview ?? reviewFromLogs(data.logs, d);
+    if (review) body.append(reviewOverview(review, true));
     if (d.browserQA) {
       const qa = d.browserQA;
       body.append(el('h3', '', 'Browser QA'));
