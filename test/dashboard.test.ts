@@ -229,7 +229,15 @@ test(
         ),
         true,
       );
+      // An already-running dashboard can serve updated assets with the previous API shape.
+      await page.route('**/api/detail?*', async (route) => {
+        const response = await route.fetch();
+        const payload = await response.json();
+        delete payload.detail.usage.byProvider;
+        await route.fulfill({ response, json: payload });
+      });
       await page.getByRole('button', { name: 'Budgets & details' }).click();
+      await page.getByRole('heading', { name: 'Execution log' }).waitFor();
       await page.getByText('Execution budgets').click();
       await page.getByLabel('Agent launches', { exact: true }).fill('10');
       await page.getByText('Save budget changes').click();
@@ -265,6 +273,32 @@ test(
       await page.getByText('Run command copied.').waitFor();
       assert.match(await page.evaluate(() => navigator.clipboard.readText()), /--task=Update the exhibit filter/);
       await page.getByRole('button', { name: 'Close dialog' }).click();
+      await page.route('**/api/runs', async (route) => {
+        const response = await route.fetch();
+        const payload = await response.json();
+        delete payload.taskRuns;
+        for (const project of payload.projects) {
+          delete project.providers;
+          delete project.models.remediation;
+        }
+        await route.fulfill({ response, json: payload });
+      });
+      await page.reload();
+      await page.getByText('New run', { exact: false }).first().click();
+      await page.getByLabel('Linear ticket').fill('DEMO-123');
+      await page.getByRole('button', { name: 'Start run' }).waitFor();
+      assert.equal(await page.getByLabel('Input', { exact: true }).count(), 0);
+      assert.equal(await page.getByLabel('Remediation provider').count(), 0);
+      await page.getByLabel('Implementation model').fill('sol');
+      await page.getByLabel('Review model').fill('astra');
+      await page.route('**/api/control', (route) =>
+        route.fulfill({ json: { message: 'Test submission accepted.' } }));
+      const submitted = page.waitForRequest('**/api/control');
+      await page.getByRole('button', { name: 'Start run' }).click();
+      assert.deepEqual((await submitted).postDataJSON(), {
+        action: 'run', project: 'demo', ticket: 'DEMO-123', model: 'sol', reviewModel: 'astra', limits: {},
+      });
+      await page.getByText('Test submission accepted.').waitFor();
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();
