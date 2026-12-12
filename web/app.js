@@ -489,14 +489,19 @@ function budgets(limits) {
 }
 function newRun() {
   modal('New run');
-  const projects = state.projects;
+  const projects = state?.projects ?? [];
+  if (!projects.length) {
+    body.append(el('p', 'muted', 'Add a project to your DevLoop configuration to start a run.'));
+    return;
+  }
+  const taskRuns = state.taskRuns === true;
   const form = el('form'),
     project = select(
       projects.map((p) => p.name),
       projects[0].name,
     ),
     ticket = el('input');
-  const source = select(['Linear ticket', 'Task description'], 'Linear ticket');
+  const source = select(taskRuns ? ['Linear ticket', 'Task description'] : ['Linear ticket'], 'Linear ticket');
   const task = el('textarea');
   task.maxLength = 16000;
   const ticketField = field('Linear ticket', ticket);
@@ -512,7 +517,8 @@ function newRun() {
   drawSource();
   ticket.autocapitalize = 'characters';
   const top = el('div', 'grid');
-  top.append(field('Project', project), field('Input', source));
+  top.append(field('Project', project));
+  if (taskRuns) top.append(field('Input', source));
   form.append(top, ticketField, taskField);
   const runInput = () => source.value === 'Task description'
     ? { task: task.value.trim() } : { ticket: ticket.value.trim().toUpperCase() };
@@ -525,9 +531,12 @@ function newRun() {
     const p = projects.find((p) => p.name === project.value);
     ticket.placeholder = (p.prefixes[0] || 'DEMO') + '-123';
     settings.replaceChildren();
+    const configuredModels = p.models ?? {};
+    const providers = p.providers ?? [...new Set(Object.values(configuredModels).map((m) => m.provider ?? 'codex'))];
     const get = {};
     for (const [stage, label] of Object.entries(modelStages)) {
-      const m = p.models[stage],
+      if (!taskRuns && stage !== 'implementation' && stage !== 'review') continue;
+      const m = configuredModels[stage] ?? {},
         grid = el('div', 'grid'),
         provider = el('select'),
         model = el('input'),
@@ -536,8 +545,8 @@ function newRun() {
       if (stage === 'remediation' && !p.customRemediation)
         provider.append(new Option('Use implementation settings', 'inherit'));
       const preferred = m.provider ?? 'codex';
-      const defaultProvider = p.providers.includes(preferred) ? preferred : (p.providers[0] || preferred);
-      for (const value of new Set([...p.providers, defaultProvider]))
+      const defaultProvider = providers.includes(preferred) ? preferred : (providers[0] || preferred);
+      for (const value of new Set([...providers, defaultProvider]))
         provider.append(new Option(providerLabels[value], value));
       provider.value = stage === 'qa' && !p.qaAgent ? 'scripted' :
         stage === 'remediation' && !p.customRemediation ? 'inherit' : defaultProvider;
@@ -554,10 +563,10 @@ function newRun() {
           provider.value !== 'claude' || ['low', 'medium', 'high', 'xhigh', 'max'].includes(e))]
           .map((e) => new Option(e === 'default' ? 'CLI default' : e, e)));
         if (provider.value === preferred) effort.value = m.effort ?? 'default';
-        model.value = provider.value === preferred && m.model !== 'default' ? m.model : '';
+        model.value = provider.value === preferred && m.model !== 'default' ? (m.model ?? '') : '';
         model.placeholder = 'CLI default';
         list.replaceChildren();
-        const values = Object.values(p.models)
+        const values = Object.values(configuredModels)
           .filter((v) => (v.provider ?? 'codex') === provider.value)
           .map((v) => v.model);
         if (provider.value === 'codex') values.push(...state.aliases);
@@ -565,8 +574,8 @@ function newRun() {
       }
       provider.onchange = drawProvider;
       drawProvider();
+      if (taskRuns) grid.append(field(label + ' provider', provider));
       grid.append(
-        field(label + ' provider', provider),
         modelField,
         effortField,
         list,
@@ -595,8 +604,10 @@ function newRun() {
         p.name,
         'Implementation ' + selection(models.implementation),
         'Review ' + selection(models.review),
-        'Remediation ' + selection(models.remediation ?? models.implementation),
-        'Browser QA ' + (models.qa ? selection(models.qa) : 'scripted'),
+        ...(taskRuns ? [
+          'Remediation ' + selection(models.remediation ?? models.implementation),
+          'Browser QA ' + (models.qa ? selection(models.qa) : 'scripted'),
+        ] : []),
       ].join(' · ');
     };
     settings.oninput = update;
@@ -634,12 +645,17 @@ function newRun() {
     e.preventDefault();
     start.disabled = true;
     try {
-      await control(
-        { project: project.value, ...runInput() },
-        'run',
-        { ...getValues(), ...runInput() },
-        true,
-      );
+      const values = getValues();
+      const input = runInput();
+      const { implementation, review } = values.models;
+      const overrides = taskRuns ? values : {
+        model: implementation.model === 'default' ? undefined : implementation.model,
+        effort: implementation.effort,
+        reviewModel: review.model === 'default' ? undefined : review.model,
+        reviewEffort: review.effort,
+        limits: values.limits,
+      };
+      await control({ project: project.value, ...input }, 'run', { ...overrides, ...input }, true);
     } catch (err) {
       msg(err.message, true);
     } finally {
@@ -830,7 +846,7 @@ async function details(input) {
     body.append(
       table([
         ['Total', d.usage.total],
-        ...d.usage.byProvider.map((v) => [providerLabels[v.provider], v]),
+        ...(d.usage.byProvider ?? []).map((v) => [providerLabels[v.provider], v]),
         ...d.usage.byStage.map((v) => [v.stage, v]),
         ...d.usage.byModel.map((v) => [v.model, v]),
       ]),

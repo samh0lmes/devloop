@@ -191,6 +191,7 @@ export function dashboardServer(root: string) {
           .sort((a, b) => b.started - a.started);
         return json(res, 200, {
           projects,
+          taskRuns: true,
           aliases: Object.keys(cfg.aliases),
           efforts: effort.options,
           runs,
