@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { provisionalLimits } from './config.ts';
 import type { Run, Store } from './state.ts';
+import { deferredChecks } from './decisions.ts';
 import { usageReport } from './usage.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
 
@@ -56,6 +57,7 @@ export function show(r: Run, db: Store) {
     models: r.models,
     reason: r.reason,
     implementationSummary: r.summary,
+    deferredVerification: deferredChecks(r),
     browserQA: evidence && { ...evidence, passed: browserQAPassed(r) },
     qaAssessment: r.qaAssessment?.head === r.head ? r.qaAssessment : undefined,
     failureKind: r.failureKind,

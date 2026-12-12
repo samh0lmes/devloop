@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { decisionContext } from './human.ts';
+import { deferredChecks } from './decisions.ts';
 import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
 import { review, implementation, qaAssessment, resultContract, Human, Infrastructure } from './contract.ts';
 import { agentProvider, type Model } from './config.ts';
@@ -13,7 +14,7 @@ import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, gh, checkCI, handoff } from './github.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
-import { assessBrowserEvidence, browserInstructions } from './browser-evidence.ts';
+import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios } from './browser-evidence.ts';
 // Run the same small filesystem check outside and inside the implementation sandbox.
 const writeProbe = `for dir in "$PWD" /tmp; do
   file=$(mktemp "$dir/.devloop-write-check.XXXXXXXX") || exit 1
@@ -103,7 +104,7 @@ async function agentPrompt(
       { mode: 0o600 },
     );
   const requests =
-    'When a material unanswered ambiguity, product choice or external prerequisite prevents progress, return humanInput. Ask one decision at a time in plain language. Include a concrete example (sample dates, amounts or actions, and the resulting behavior), explain what changes for the user, and recommend a specific answer with a short rationale. Describe external dependencies by their missing behavior as well as their ticket ID. Keep each field brief. Otherwise return null. Human decisions override earlier proposed remediations. Apply explicit scope deferrals, and keep unverified behavior visible.';
+    'Return humanInput only for a material unresolved ambiguity or prerequisite that blocks meaningful progress. Use a stable decisionKey for the underlying issue and state concrete newEvidence when a prior resolution no longer applies. Report dependencies with a stable key, scope (verification, implementation, or out-of-scope), description, affected browser scenario IDs or exact check names prefixed with check: in checks, and whether implementation progress is blocked. Verification dependencies are deferred and remain unverified. Report out-of-scope dependencies without expanding the ticket. Ask one decision at a time in plain language. Include a concrete example (sample dates, amounts or actions, and the resulting behavior), explain what changes for the user, and recommend a specific answer with a short rationale. Describe external dependencies by their missing behavior as well as their ticket ID. Keep each field brief. Otherwise return null. Human decisions override earlier proposed remediations. Apply explicit scope deferrals, and keep unverified behavior visible.';
   if (role === 'review' && r.reviewThread?.head === r.head && r.reviewThread)
     return [
       requests,
@@ -168,7 +169,7 @@ async function agentPrompt(
           JSON.stringify(r.summary.dependencies),
       );
     context.push(
-      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report a required external prerequisite as kind dependency, with its ticket and affected criterion. Mark style suggestions optional.',
+      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional.',
     );
     if (previous) {
       context.push(
@@ -202,6 +203,16 @@ async function agentPrompt(
   }
   return context.join('\n');
 }
+export function qaPrompt(r: Run) {
+  return [
+    'Assess whether the recorded browser observations support the reviewed expectations.',
+    'Report concrete contradictions as findings and other limitations as notes.',
+    'Do not invent observations or claim to have run a browser.',
+    decisionContext(r),
+    JSON.stringify(r.browserEvidence),
+  ].join('\n');
+}
+
 export function actions(r: Run, db: Store, s: AbortSignal) {
   const leases = join(dirname(db.path), 'leases');
   function verification<T>(fn: () => Promise<T>) {
@@ -210,6 +221,10 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
   async function commands(items: string[][]) {
     for (const argv of items)
       success(await container(r, 'command', argv, s), argv[0]);
+  }
+  function independentChecks() {
+    const deferred = new Set(deferredChecks(r).flatMap(({ checks }) => checks));
+    return r.p.checks.filter(({ name }) => !deferred.has('check:' + name));
   }
   async function checkVerificationRunner() {
     const changed =
@@ -221,7 +236,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     const browser =
       r.p.browser && browserApplies(r, changed) ? r.p.browser : undefined;
     const bins = [
-      ...r.p.checks.map((c) => c.argv),
+      ...independentChecks().map((c) => c.argv),
       ...(browser?.isolated?.prepare ?? []),
       ...(browser?.start ?? []),
       ...(browser?.flows ?? []),
@@ -404,7 +419,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
       await checkVerificationRunner();
       const result: Check[] = [];
-      for (const c of r.p.checks) {
+      for (const c of independentChecks()) {
         const args = c.argv.map((arg) =>
           arg.replaceAll('{base}', r.base!).replaceAll('{head}', r.head!),
         );
@@ -422,6 +437,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       }
       await clean(r, s);
       const plan = r.review?.browserScenarios ?? [];
+      const deferred = deferredBrowserScenarios(r);
+      const independentPlan = plan.filter(({ id }) => !deferred.has(id));
       r.browserNeeded = browserApplies(
         r,
         (
@@ -442,13 +459,14 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         return value;
       };
       r.browserEvidence = r.browserNeeded
-        ? assessBrowserEvidence(r.head!, plan, '')
+        ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
         : undefined;
       if (r.browserEvidence && !browser?.flows.length)
         r.browserEvidence.issues.push('No browser flow is configured.');
       if (
         r.browserNeeded &&
         browser?.flows.length &&
+        (independentPlan.length > 0 || plan.length === 0) &&
         result.every((c) => c.exit === 0)
       ) {
         const flows = browser.flows.map((cmd) =>
@@ -463,11 +481,11 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
             prepare: browser.isolated?.prepare,
             servicePorts: browser.isolated?.services.map(({ port }) => port),
             flows,
-            scenarios: plan,
+            scenarios: independentPlan,
           }),
         ], s);
         await clean(r, s);
-        r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact);
+        r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact, deferred);
         const failures = r.browserEvidence.scenarios.filter(
           ({ status }) => status === 'failed',
         );
@@ -482,9 +500,10 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           result.push({ name: 'Browser QA', exit: qa.code || 1, output });
         } else if (
           r.browserEvidence.issues.length === 0 &&
-          r.browserEvidence.scenarios.every(({ status }) => status === 'passed')
+          independentPlan.length > 0 &&
+          r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
         ) {
-          result.push({ name: 'Browser QA', exit: 0, output: diagnostic });
+          result.push({ name: deferred.size ? 'Independent browser QA' : 'Browser QA', exit: 0, output: diagnostic });
           if (r.qaAgent) {
             threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
             if (r.qaThread?.head !== r.head) delete r.qaThread;
@@ -493,10 +512,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
             db.save(r, 'reserve_agent_turn', { turn: r.turns, head: r.head, role: 'qa' });
             const assessment = qaAssessment.parse((await agent(
               'qa', r.models.qa, 'qa-' + turn,
-              'Assess whether the recorded browser observations support the reviewed expectations. ' +
-                'Report concrete contradictions as findings and other limitations as notes. ' +
-                'Do not invent observations or claim to have run a browser.\n' +
-                JSON.stringify(r.browserEvidence),
+              qaPrompt(r),
               r.qaThread?.id,
               (id) => { r.qaThread = { id, turn, head: r.head! }; },
             )).value);

@@ -22,6 +22,7 @@ import {
 } from './config.ts';
 import { Store, newRun } from './state.ts';
 import { recordResponse } from './human.ts';
+import { recoverRepeatedDeferral } from './decisions.ts';
 import { Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
 import { sweep } from './container.ts';
@@ -450,6 +451,7 @@ async function main() {
         cmd = r.status === 'blocked' ? 'retry' : 'resume';
         if (cmd === 'retry') v.stage = r.stage;
       }
+      if (['resume', 'retry'].includes(cmd)) recoverRepeatedDeferral(r, db);
       if (r.pendingInput && ['resume', 'retry'].includes(cmd))
         throw Error(
           'Answer the pending question with devloop respond ' +

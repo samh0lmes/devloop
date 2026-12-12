@@ -36,6 +36,12 @@ Run devloop ui and give me the exact local URL it prints. Leave it running
 and show me how to open New Run. Ask before starting the first workflow.
 ```
 
+## Open the dashboard
+
+After setup, run `devloop ui` and open the URL it prints. The default is [http://127.0.0.1:4317](http://127.0.0.1:4317). Select **New Run** to choose a project and enter a Linear ticket or a task description.
+
+If port 4317 is in use, run `devloop ui --port 4318` and open [http://127.0.0.1:4318](http://127.0.0.1:4318).
+
 ## Local setup
 
 Install Node 24.12+, Git, GitHub CLI, Docker, and at least one of Codex CLI or Claude Code. Reuse an authenticated CLI session or sign in with `gh auth login --hostname github.com` and either `codex login` or `claude auth login`. Use your organization’s approved sign-in and configuration for managed accounts.
@@ -58,7 +64,7 @@ devloop run --project demo --task "Add a filter for exhibits currently on displa
 devloop run DEMO-123 --project demo
 ```
 
-`doctor` checks the GitHub account and repository, runner image, available browser prerequisites, and actual headless execution for configured providers. The headless check makes a small inference call. Open the loopback address printed by `devloop ui`. In **New Run**, choose a project, enter a Linear ticket or a task description, and select the providers you want. Keep the machine awake for background runs. Use `--foreground` to wait in your terminal.
+`doctor` checks the GitHub account and repository, runner image, available browser prerequisites, and actual headless execution for configured providers. The headless check makes a small inference call. Keep the machine awake for background runs. Use `--foreground` to wait in your terminal.
 
 ### Linear tickets
 

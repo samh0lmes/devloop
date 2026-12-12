@@ -61,6 +61,9 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
       ],
     },
   ];
+  if (browserCase === 'pass') p.checks.push({
+    name: 'Dashboard reconciliation', argv: ['node', '-e', 'process.exit(99)'],
+  });
   const minimum = browserCase === 'fail' ? 4 : 3;
   const browserScenarios = [{
     id: 'value', steps: 'Read the rendered value', expected: 'The value is at least ' + minimum,
@@ -204,6 +207,10 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   r.decisions = [
     { at: 'now', response: 'Use the published date', stage: 'implement' },
   ];
+  if (browserCase === 'pass') r.dependencies = [{
+    key: 'DEMO-2', scope: 'verification', description: 'DEMO-2 supplies dashboard totals.',
+    checks: ['check:Dashboard reconciliation'], blocksProgress: false,
+  }];
   const sig = new AbortController().signal;
   await execute(r, actions(r, db, sig), db, sig);
   assert.equal(r.status, 'awaiting_human_input', r.reason);
@@ -225,6 +232,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   assert.equal(r.browserEvidence?.head, r.head);
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
   assert.match(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body, /All required browser scenarios passed/);
+  if (browserCase === 'pass') {
+    const summary = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body;
+    assert.match(summary, /Deferred verification[\s\S]*DEMO-2 supplies dashboard totals/);
+    assert.doesNotMatch(summary, /Dashboard reconciliation — exit/);
+  }
   if (browserCase === 'fail') {
     const failed = db.logs(r.key).map((row) => JSON.parse(String(row.payload)))
       .find((e) => e.event === 'checks' && e.results.some((c: { exit: number }) => c.exit === 1));

@@ -1,7 +1,11 @@
 import type { actions } from './actions.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
-import { Human, Unresolved, Infrastructure, type Review } from './contract.ts';
+import { Human, Unresolved, Infrastructure, OrchestrationError, type HumanQuestion, type Review } from './contract.ts';
+import {
+  canReuseDeferralCheckpoint, isDeferredQuestion, priorDecision, recoverRepeatedDeferral,
+  registerDependencies, repeatedDecisionError, reportsDeferredVerification,
+} from './decisions.ts';
 import { Store, type Stage, type Run, type Check } from './state.ts';
 import { setTimeout as wait } from 'node:timers/promises';
 type Actions = ReturnType<typeof actions>;
@@ -36,18 +40,24 @@ function dependencyQuestion(dependencies: string[]) {
       'The affected behavior cannot be verified until the prerequisite is available.',
   };
 }
-function afterReview(r: Run): Stage {
-  const findings = r.review!.findings;
-  const blocking = findings.filter((f) => f.kind === 'blocking');
-  const dependencies = findings
-    .filter((f) => f.kind === 'dependency')
-    .map((f) => f.explanation);
-  if (dependencies.length) {
-    if (blocking.length) r.stage = fix(r, JSON.stringify(blocking));
-    awaitInput(r, dependencyQuestion(dependencies));
-    return r.stage;
-  }
+function requestDecision(r: Run, question?: HumanQuestion | null) {
+  if (!question || isDeferredQuestion(r, question)) return false;
+  if (priorDecision(r, question)) throw repeatedDecisionError(question);
+  awaitInput(r, question);
+  return true;
+}
+function reviewPrerequisites(review: Review) {
+  return review.findings.filter((finding) => finding.kind === 'dependency')
+    .map((finding) => finding.prerequisite ?? finding.explanation);
+}
+function applyReview(r: Run): Stage {
+  const verdict = r.review!;
+  const dependencies = registerDependencies(r, reviewPrerequisites(verdict));
+  if (requestDecision(r, verdict.humanInput)) return 'review';
+  const blocking = verdict.findings.filter((finding) => finding.kind === 'blocking');
   if (blocking.length) return fix(r, JSON.stringify(blocking));
+  if (dependencies.length && requestDecision(r, dependencyQuestion(dependencies.map((entry) => entry.description))))
+    return 'review';
   r.approval = r.head;
   return 'checks';
 }
@@ -57,6 +67,9 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       const prior = r.head;
       await a.snapshot();
       if (r.head && r.head === prior && prior !== r.base) {
+        if (reportsDeferredVerification(r, r.summary?.dependencies ?? []) ||
+          (r.summary?.humanInput && isDeferredQuestion(r, r.summary.humanInput)))
+          throw new OrchestrationError('The agent repeated a deferred dependency and produced no new revision. Inspect the saved decision and worktree before retrying.');
         r.stage = 'implement';
         r.implementationAttempt = undefined;
         awaitInput(r, {
@@ -75,24 +88,28 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
     case 'review': {
       const history = db.completedReviews(r);
       r.rounds = history.length;
+      const decisionCount = r.decisions?.length ?? 0;
+      const pendingReview = r.stage === 'review' ? db.stageResult<{
+        result: Review; decisionCount: number;
+      }>(r, 'review_response', true) : undefined;
       if (r.stage === 'review') {
         // A verdict can only resume the review stage in which it was recorded.
-        const previous = db.stageResult<{
-          result: Review;
-          decisionCount?: number;
-        }>(r, 'review');
-        if (
-          previous &&
-          (previous.decisionCount ?? 0) === (r.decisions?.length ?? 0)
-        ) {
+        const previous = db.stageResult<{ result: Review; decisionCount?: number }>(r, 'review', true);
+        if (previous && ((previous.decisionCount ?? 0) === decisionCount ||
+          canReuseDeferralCheckpoint(r, previous.decisionCount ?? 0, reviewPrerequisites(previous.result), previous.result.humanInput))) {
           r.review = previous.result;
-          return afterReview(r);
+          return applyReview(r);
+        }
+        if (pendingReview && canReuseDeferralCheckpoint(r, pendingReview.decisionCount,
+          reviewPrerequisites(pendingReview.result), pendingReview.result.humanInput)) {
+          r.review = pendingReview.result;
+          return finalizeReview(r, db, history.at(-1));
         }
       } else {
-        const saved = db.stageResult<{ decisionCount: number }>(r, 'implementation_result');
-        if (saved?.decisionCount === (r.decisions?.length ?? 0)) {
-          return afterImplementation(r);
-        }
+        const saved = db.stageResult<{ decisionCount: number }>(r, 'implementation_result', true);
+        if (saved && (saved.decisionCount === decisionCount || canReuseDeferralCheckpoint(
+          r, saved.decisionCount, r.summary?.dependencies ?? [], r.summary?.humanInput,
+        ))) return afterImplementation(r);
       }
       threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
       threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
@@ -127,41 +144,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         return afterImplementation(r);
       }
       r.review = await a.review();
-      const dependencies = r.review.findings.filter(
-        (f) => f.kind === 'dependency',
-      );
-      if (
-        r.review.humanInput ||
-        (dependencies.length &&
-          !r.review.findings.some((f) => f.kind === 'blocking'))
-      ) {
-        awaitInput(
-          r,
-          r.review.humanInput ??
-            dependencyQuestion(dependencies.map((f) => f.explanation)),
-        );
-        return 'review';
-      }
-      const previous = history.at(-1);
-      const decisionCount = r.decisions?.length ?? 0;
-      if (previous && (previous.decisionCount ?? 0) === decisionCount) {
-        const scenarios = r.review.browserScenarios ?? [];
-        const ids = new Set(scenarios.map(({ id }) => id));
-        const omitted = previous.result.browserScenarios?.filter(
-          ({ id }) => !ids.has(id),
-        );
-        if (omitted?.length)
-          r.review.browserScenarios = [...scenarios, ...omitted];
-      }
-      delete r.reviewThread;
-      db.save(r, 'review', {
-        decisionCount,
-        base: r.base,
-        head: r.head,
-        result: r.review,
-        round: r.rounds,
-      });
-      return afterReview(r);
+      return finalizeReview(r, db, history.at(-1));
     }
     case 'checks': {
       if (!r.head || r.approval !== r.head)
@@ -213,17 +196,32 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return following[r.stage]!;
   }
 }
-function afterImplementation(r: Run): Stage {
-  if (r.summary?.humanInput || r.summary?.dependencies?.length) {
-    awaitInput(
-      r,
-      r.summary.humanInput ?? dependencyQuestion(r.summary.dependencies!),
-    );
-    return 'implement';
+function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['completedReviews']>[number]): Stage {
+  const verdict = r.review!;
+  const decisionCount = r.decisions?.length ?? 0;
+  const next = applyReview(r);
+  if (!r.pendingInput && previous && ((previous.decisionCount ?? 0) === decisionCount ||
+      canReuseDeferralCheckpoint(r, previous.decisionCount ?? 0, reviewPrerequisites(verdict)))) {
+    const scenarios = verdict.browserScenarios ?? [];
+    const ids = new Set(scenarios.map(({ id }) => id));
+    const omitted = previous.result.browserScenarios?.filter(({ id }) => !ids.has(id));
+    if (omitted?.length) verdict.browserScenarios = [...scenarios, ...omitted];
   }
+  if (!r.pendingInput) delete r.reviewThread;
+  db.save(r, r.pendingInput ? 'review_response' : 'review', {
+    decisionCount, base: r.base, head: r.head, result: verdict, round: r.rounds,
+  });
+  return next;
+}
+function afterImplementation(r: Run): Stage {
+  const dependencies = registerDependencies(r, r.summary?.dependencies ?? []);
+  if (requestDecision(r, r.summary?.humanInput)) return 'implement';
+  if (dependencies.length && requestDecision(r, dependencyQuestion(dependencies.map((entry) => entry.description))))
+    return 'implement';
   return 'snapshot';
 }
 export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
+  if (!s.aborted && !db.cancelled(r.key)) recoverRepeatedDeferral(r, db);
   if (
     r.pendingInput ||
     r.status === 'awaiting_human_input' ||
@@ -313,8 +311,10 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
           ? 'interruption'
           : e instanceof Unresolved
             ? 'implementation'
-            : e instanceof Human
-              ? 'decision'
+            : e instanceof OrchestrationError
+              ? 'orchestration'
+              : e instanceof Human
+                ? 'decision'
               : 'infrastructure';
     r.status = db.cancelled(r.key)
       ? 'cancelled'

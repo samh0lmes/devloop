@@ -8,6 +8,7 @@ import { tryLease } from './leases.ts';
 import { privateJSON, protectProject, redact } from './redact.ts';
 import type {
   BrowserObservation,
+  Dependency,
   BrowserScenario,
   HumanQuestion,
   Implementation,
@@ -51,7 +52,8 @@ export interface Run {
     | 'interruption'
     | 'implementation'
     | 'decision'
-    | 'infrastructure';
+    | 'infrastructure'
+    | 'orchestration';
   id: string;
   key: string;
   project: string;
@@ -63,10 +65,12 @@ export interface Run {
   decisions?: {
     question?: Run['pendingInput'];
     response: string;
+    resolution?: 'answered' | 'defer-verification';
     at: string;
     stage: Stage;
     head?: string;
   }[];
+  dependencies?: Dependency[];
   implementationDecisionCount?: number;
   remediating?: boolean;
   remediationSession?: string;
@@ -349,20 +353,21 @@ export class Store {
       .all(r.key, r.base ?? '')
       .map((row) => JSON.parse(String(row.payload)));
   }
-  stageResult<T>(r: Run, event: 'implementation_result' | 'review' | 'checks'): T | undefined {
+  stageResult<T>(r: Run, event: 'implementation_result' | 'review' | 'review_response' | 'checks', acrossResponses = false): T | undefined {
     const row = this.db.prepare(`
       SELECT payload FROM events
       WHERE ticket=? AND stage=? AND json_extract(payload,'$.event')=?
         AND n > COALESCE((
           SELECT max(n) FROM events WHERE ticket=? AND stage=?
             AND (
-              json_extract(payload,'$.event') IN ('completed_stage','human_response')
+              json_extract(payload,'$.event')='completed_stage'
+              OR (?=0 AND json_extract(payload,'$.event')='human_response')
               OR (json_extract(payload,'$.event')='manual_retry'
                 AND json_extract(payload,'$.previous')<>stage)
             )
         ), 0)
       ORDER BY n DESC LIMIT 1`
-    ).get(r.key, r.stage, event, r.key, r.stage);
+    ).get(r.key, r.stage, event, r.key, r.stage, Number(acrossResponses));
     if (!row) return;
     const saved = JSON.parse(String(row.payload));
     if (saved.base !== r.base || saved.head !== r.head) return;

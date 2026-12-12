@@ -148,7 +148,13 @@ export async function runAgent(r: AgentRequest) {
   if (r.session) sessionId.parse(r.session);
   const scratch = mkdtempSync(join(tmpdir(), 'devloop-agent-'));
   try {
-    const schema = JSON.stringify(z.toJSONSchema(r.schema));
+    const schema = JSON.stringify(z.toJSONSchema(r.schema, {
+      override({ jsonSchema }) {
+        // Native structured output requires every property. Nullable fields let
+        // the agent omit a value while the parser still accepts saved results.
+        if (jsonSchema.properties) jsonSchema.required = Object.keys(jsonSchema.properties);
+      },
+    }));
     const schemaPath = join(scratch, 'result.json');
     writeFileSync(schemaPath, schema, { mode: 0o600 });
     const args = provider === 'codex' ? await codexArgs(r, schemaPath) : claudeArgs(r, schema);

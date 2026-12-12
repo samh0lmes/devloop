@@ -14,8 +14,8 @@ import { Store, newRun } from '../src/state.ts';
 import { execute } from '../src/engine.ts';
 import { Human } from '../src/contract.ts';
 import type { Review } from '../src/contract.ts';
-import { recordResponse } from '../src/human.ts';
-import { browserApplies } from '../src/actions.ts';
+import { awaitInput, decisionContext, recordResponse } from '../src/human.ts';
+import { browserApplies, qaPrompt } from '../src/actions.ts';
 const root = () => mkdtempSync(join(tmpdir(), 'devloop-test-'));
 const cfg = configSchema.parse(example),
   p = cfg.projects.demo,
@@ -511,4 +511,121 @@ test('a legacy implement pause with two verdicts resumes fixes on the saved comm
   assert.deepEqual(f.calls.slice(0, 2), ['recover', 'impl']);
   assert.equal(f.r.session, 'original');
   assert.equal(f.r.rounds, 3);
+});
+
+const verificationQuestion = {
+  ...question,
+  kind: 'dependency' as const,
+  question: 'Should we defer the dashboard checks?',
+  context: 'DEMO-2 must provide the dashboard Received link. Navigation and total reconciliation are deferred until then.',
+  reason: 'The affected behavior cannot be verified until the prerequisite is available.',
+};
+const sameVerification = 'Dashboard navigation and total reconciliation cannot be verified until DEMO-2 provides the Received link.';
+const verificationReport = {
+  key: 'DEMO-2-dashboard',
+  scope: 'verification' as const,
+  description: sameVerification,
+  checks: ['dashboard_received_navigation'],
+  blocksProgress: false,
+};
+
+test('recovers a saved implementation result across restart and accepts the same deferred finding in review', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, { stage: 'implement', base: 'base', head: 'base', turns: 1, session: 'original',
+    summary: { summary: 'Completed independent changes', decisions: [], limitations: [],
+      dependencies: [sameVerification], humanInput: null } });
+  f.db.save(f.r, 'implementation_result', { base: 'base', head: 'base', decisionCount: 0 });
+  awaitInput(f.r, verificationQuestion);
+  recordResponse(f.r, f.db, 'Defer the dashboard checks and proceed independently.');
+  awaitInput(f.r, { ...verificationQuestion, context: sameVerification });
+  f.db.save(f.r, 'awaiting_human_input');
+  const restarted = new Store(join(f.path, 'demo'));
+  t.after(() => restarted.db.close());
+  Object.assign(f.r, restarted.load(f.r.key));
+  f.a.review = async () => {
+    f.calls.push('review');
+    assert.match(decisionContext(f.r), /Defer the dashboard checks/);
+    return { ...ok, humanInput: { ...verificationQuestion, question: 'Can the link and total wait?', context: sameVerification },
+      findings: [{ ...block.findings[0], kind: 'dependency', explanation: sameVerification, prerequisite: verificationReport }] };
+  };
+  f.a.checks = async () => {
+    assert.match(qaPrompt(f.r), /defer-verification/);
+    return [{ name: 'Independent checks', output: 'ok', exit: 0 }];
+  };
+  await execute(f.r, f.a, restarted, new AbortController().signal);
+  assert.equal(f.r.status, 'done', f.r.reason);
+  assert.equal(f.calls.includes('impl'), false);
+  assert.equal(f.r.session, 'original');
+  assert.equal(f.r.decisions?.[0].resolution, 'defer-verification');
+  assert.equal(restarted.completedReviews(f.r).length, 1);
+  assert.ok(restarted.logs(f.r.key).some((row) => JSON.parse(String(row.payload)).event === 'resolved_decision_reused'));
+});
+
+test('verification and out-of-scope dependencies are recorded without pausing independent work', async (t) => {
+  const f = fixture(t);
+  f.a.implement = async () => {
+    f.r.summary = { summary: 'Transactions work complete', decisions: [], limitations: [],
+      dependencies: [verificationReport, { ...verificationReport, key: 'DEMO-3', scope: 'out-of-scope', description: 'New receipt design' },
+        { ...verificationReport, key: 'DEMO-4', scope: 'implementation', description: 'Optional connector available later' }] };
+  };
+  f.a.review = async () => ({
+    ...ok, findings: [{ ...block.findings[0], kind: 'dependency', explanation: sameVerification,
+      prerequisite: verificationReport }],
+  });
+  await f.run();
+  assert.equal(f.r.status, 'done', f.r.reason);
+  assert.equal(f.r.decisions, undefined);
+  assert.deepEqual(f.r.dependencies?.map(({ scope }) => scope), ['verification', 'out-of-scope', 'implementation']);
+  assert.ok(f.calls.includes('publish'));
+});
+
+test('paraphrasing an answered decision with a different key stops safely without another prompt or retry', async (t) => {
+  const f = fixture(t);
+  const topic = {
+    ...question, decisionKey: 'overdue-installment', question: 'Which installment must be overdue?',
+    context: 'The selected invoice date window may contain a different installment.',
+  };
+  f.a.review = async () => ({ ...ok, humanInput: topic });
+  await f.run();
+  recordResponse(f.r, f.db, 'Use the installment in the date window.');
+  f.a.review = async () => ({ ...ok, humanInput: { ...topic, decisionKey: 'invoice-due-date-choice',
+    question: 'Which overdue installment belongs in the invoice filter?',
+    context: 'The invoice date window could contain a different installment.' } });
+  await f.run();
+  assert.equal(f.r.status, 'blocked');
+  assert.equal(f.r.failureKind, 'orchestration');
+  assert.equal(f.r.pendingInput, undefined);
+  assert.equal(f.r.retries, 0);
+  assert.match(f.r.reason, /already answered/);
+  assert.equal(f.calls.includes('publish'), false);
+});
+
+test('concrete materially changed evidence can reopen an answered decision', async (t) => {
+  const f = fixture(t);
+  const topic = { ...question, decisionKey: 'overdue-installment' };
+  f.a.review = async () => ({ ...ok, humanInput: topic });
+  await f.run();
+  recordResponse(f.r, f.db, 'Use the same installment.');
+  const newEvidence = 'Imported invoices lack installment identities, and foreign adjustments can have conflicting payer IDs.';
+  f.a.review = async () => ({ ...ok, humanInput: { ...topic, newEvidence } });
+  await f.run();
+  assert.equal(f.r.status, 'awaiting_human_input');
+  assert.equal(f.r.pendingInput?.newEvidence, newEvidence);
+  assert.equal(f.r.approval, undefined);
+});
+
+test('an unchanged implementation that repeats a deferred prerequisite stops at the checkpoint', async (t) => {
+  const f = fixture(t);
+  Object.assign(f.r, { stage: 'implement', base: 'base', head: 'snapshot-1' });
+  f.a.implement = async () => {
+    f.calls.push('impl');
+    f.r.summary = { summary: 'Still waiting', limitations: [], decisions: [], dependencies: [verificationReport] };
+  };
+  f.a.snapshot = async () => {};
+  await f.run();
+  assert.equal(f.r.status, 'blocked');
+  assert.equal(f.r.failureKind, 'orchestration');
+  assert.match(f.r.reason, /produced no new revision/);
+  assert.equal(f.r.pendingInput, undefined);
+  assert.deepEqual(f.calls, ['impl']);
 });

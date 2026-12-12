@@ -745,6 +745,11 @@ async function details(input) {
     body.append(controls);
     const review = data.latestReview ?? reviewFromLogs(data.logs, d);
     if (review) body.append(reviewOverview(review, true));
+    if (d.deferredVerification?.length) {
+      body.append(el('h3', '', 'Deferred verification'));
+      for (const item of d.deferredVerification)
+        textLine(body, 'Blocked', item.description + (item.checks.length ? ' · ' + item.checks.join(', ') : ''));
+    }
     if (d.browserQA) {
       const qa = d.browserQA;
       body.append(el('h3', '', 'Browser QA'));

@@ -1,5 +1,6 @@
 import { humanQuestion, type HumanQuestion } from './contract.ts';
 import type { Run, Store } from './state.ts';
+import { resolution } from './decisions.ts';
 
 export function awaitInput(r: Run, question: HumanQuestion) {
   r.pendingInput = {
@@ -41,6 +42,7 @@ export function recordResponse(
   const entry = {
     question: r.pendingInput,
     response,
+    resolution: resolution(r.pendingInput, response),
     at: new Date().toISOString(),
     stage: r.stage,
     head: r.head,
@@ -66,17 +68,17 @@ export function recordResponse(
   db.save(r, 'human_response', entry);
 }
 export function decisionContext(r: Run, start = 0) {
-  const entries = r.decisions?.slice(start) ?? [];
-  if (!entries.length) return '';
-  return (
-    'Human decisions for this run, oldest first. Apply later clarifications. A decision cannot certify a check or grant merge approval.\n' +
-    JSON.stringify(
-      entries.map((e) => ({
-        question: e.question?.question,
-        example: e.question?.example,
-        recommendation: e.question?.recommendation,
-        response: e.response,
+  const entries = r.decisions?.filter((entry, index) => entry.question || index >= start) ?? [];
+  if (!entries.length && !r.dependencies?.length) return '';
+  return 'Resolved decisions and known dependencies for this run. Apply later clarifications. A deferral does not certify a check or grant merge approval.\n' +
+    JSON.stringify({
+      decisions: entries.map((entry) => ({
+        issue: entry.question,
+        resolution: entry.resolution ?? resolution(entry.question, entry.response),
+        response: entry.response,
+        stage: entry.stage,
+        head: entry.head,
       })),
-    )
-  );
+      dependencies: r.dependencies ?? [],
+    });
 }
