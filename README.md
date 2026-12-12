@@ -11,7 +11,8 @@ Help me install and configure Devloop. Its clone URL is <paste the clone URL>.
 
 Reuse my existing Devloop checkout if it matches the URL. Otherwise clone it
 into ~/devloop or another unused directory. Read Local setup and Providers in
-README.md and use examples/config.example.json as the starting point.
+README.md, including Linear tickets and Verify your setup. Use
+examples/config.example.json as the starting point.
 
 Check Node, Git, Docker, gh, and the coding agent I want to use. Reuse the
 existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
@@ -55,36 +56,83 @@ docker build -t devloop-runner:local .
 devloop init
 ```
 
-Edit `~/.devloop/config.json` using the [fictional example](examples/config.example.json). Set the GitHub repository and expected active account, the matching local checkout, and the base branch. Use a verification image with your project’s test and browser tooling. Application test settings can refer to environment variable names through `checkEnv`. Docker receives those references only for verification. Your coding CLI keeps its own sign-in, policy and session history.
+### Sign in and configure one project
+
+Run the commands from the same user account and terminal environment you’ll use to start Devloop. For an existing login, the status commands are enough.
 
 ```sh
-devloop doctor --project demo
-devloop ui
-devloop run --project demo --task "Add a filter for exhibits currently on display."
-devloop run DEMO-123 --project demo
+gh auth status --hostname github.com
+gh api --hostname github.com user --jq .login
+
+# If needed, sign in to GitHub in your browser
+gh auth login --hostname github.com --web
 ```
 
-`doctor` checks the GitHub account and repository, runner image, available browser prerequisites, and actual headless execution for configured providers. The headless check makes a small inference call. Keep the machine awake for background runs. Use `--foreground` to wait in your terminal.
+Use one coding agent to start. Run its login command if the status command shows you’re signed out. Choose your organization’s approved sign-in method for managed accounts.
+
+| Agent | Check sign-in | Sign in |
+| --- | --- | --- |
+| Codex | `codex login status` | `codex login` |
+| Claude Code | `claude auth status` | `claude auth login` |
+
+Edit the private config at `~/.devloop/config.json` or `$DEVLOOP_HOME/config.json` using the [fictional example](examples/config.example.json). Keep `demo` as the project name for the commands below, or replace it with your project name throughout.
+
+- Set `projects.demo.repoPath` to the absolute path of a local checkout of the **project you want Devloop to change**. Set `github.repo` to that checkout’s GitHub `owner/repo`, `github.account` to the login printed by `gh api`, and `base` to the PR target branch, typically `main`. Your GitHub account needs access to the repository and permission to push a branch and open a PR.
+- Set `projects.demo.models.implementation.provider` to `codex` or `claude`. Leave model and effort unset to use the selected CLI’s defaults. Review and remediation inherit the implementation provider unless you configure them separately.
+- Set `image`, `setup`, and `checks` for your project. The example image includes Node. For an npm project with a lockfile, set `"setup": [["npm", "ci"]]` and use `npm test` as a check. Projects that need other tools, services, or browsers need a verification image and commands that provide them. Use `checkEnv` to reference app test environment variables by name.
 
 ### Linear tickets
 
-In the implementation agent’s CLI, configure a user-scope remote Linear MCP server, then complete its interactive OAuth flow. Set `linear.mcp` to the server name, `linear.workspace` to the slug in your issue URL, and `linear.prefixes` to your ticket prefixes. For example:
+Devloop reads Linear tickets through MCP in the **implementation agent’s local CLI**. If the server is already configured and signed in there, reuse its name. Task descriptions work without Linear.
+
+**Codex**
 
 ```sh
-# Codex
+codex mcp list
 codex mcp add linear --url https://mcp.linear.app/mcp
+# If adding the server didn't open sign-in, or you need to sign in again
 codex mcp login linear
-
-# Claude Code
-claude mcp add --scope user --transport http linear https://mcp.linear.app/mcp
-# In Claude Code, run /mcp and authenticate Linear.
 ```
+
+**Claude Code**
 
 ```sh
-devloop doctor --project demo --linear-ticket DEMO-123
+claude mcp list
+claude mcp add --transport http --scope user linear https://mcp.linear.app/mcp
+claude
 ```
 
-An enabled server is only a configured capability. The ticket probe requires successful issue and comment tool calls in the headless CLI and verifies the workspace and ticket identity. If your organization blocks headless MCP or requires interactive approval for a tool, follow its policy. Task descriptions work without Linear. [Linear MCP setup](https://linear.app/docs/mcp)
+In the interactive Claude Code session, run `/mcp`, select the Linear server, and follow the browser sign-in prompts. User scope makes that server available in Devloop’s separate worktrees. For either provider, authorize the Linear account and workspace with access to your tickets. [Linear MCP setup](https://linear.app/docs/mcp) · [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp#user-scope)
+
+For a ticket URL like `https://linear.app/example-workspace/issue/DEMO-123/example-ticket`, set the project’s Linear fields as follows:
+
+```json
+{
+  "workspace": "example-workspace",
+  "prefixes": ["DEMO"],
+  "mcp": "linear"
+}
+```
+
+Use the workspace slug from your ticket URL, add each allowed ticket prefix to `prefixes`, and set `mcp` to the server name you see in the CLI. Configure Linear in each provider you plan to use for implementation on ticket runs. Review and remediation receive the saved ticket context from Devloop.
+
+### Verify your setup
+
+```sh
+devloop doctor --project demo
+# For Linear workflows, replace DEMO-123 with a ticket you can open
+devloop doctor --project demo --linear-ticket DEMO-123
+devloop ui
+```
+
+`doctor` checks GitHub repository access, the local verification image, available browser prerequisites, and headless execution for the configured providers. It makes a small inference call. With `--linear-ticket`, look for **Linear MCP** to report **operational**. This confirms the CLI could read the issue and comments and that the ticket matches the configured workspace. If it reports a sign-in or access problem, check that you authenticated Linear in the selected CLI under the correct workspace, then rerun the probe. If your organization restricts headless use, follow its policy.
+
+Once the checks pass, open [the dashboard](#open-the-dashboard) and choose **New Run**. You can also start from the terminal. Add `--foreground` to wait there.
+
+```sh
+devloop run DEMO-123 --project demo
+devloop run --project demo --task "Add a filter for exhibits currently on display."
+```
 
 Ticket intake uses one structured agent invocation to retrieve requirements, comments, and linked context through the existing CLI OAuth connection. Devloop has no separate Linear API client or OAuth token store. Before this change, its direct Linear API usage was read-only ticket intake. Branch checks, duplicate PR detection, CI, and handoff remain deterministic Git and GitHub CLI operations. Devloop currently makes no Linear ticket updates.
 
