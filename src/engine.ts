@@ -1,7 +1,7 @@
 import type { actions } from './actions.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
-import { Human, Unresolved, Infrastructure, OrchestrationError, type HumanQuestion, type Review } from './contract.ts';
+import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
 import {
   canReuseDeferralCheckpoint, isDeferredQuestion, priorDecision, recoverRepeatedDeferral,
   registerDependencies, repeatedDecisionError, reportsDeferredVerification,
@@ -46,6 +46,23 @@ function requestDecision(r: Run, question?: HumanQuestion | null) {
   awaitInput(r, question);
   return true;
 }
+function requestDependencyDecision(r: Run, dependencies: Dependency[]) {
+  for (const dependency of dependencies) {
+    const question = {
+      ...dependencyQuestion([dependency.description]),
+      decisionKey: dependency.key,
+    };
+    const prior = priorDecision(r, question);
+    if (prior) {
+      throw new OrchestrationError(
+        'Implementation is blocked by an unresolved prerequisite. ' + dependency.description +
+        ' Apply the saved decision before retrying: ' + prior.response,
+      );
+    }
+    if (requestDecision(r, question)) return true;
+  }
+  return false;
+}
 function reviewPrerequisites(review: Review) {
   return review.findings.filter((finding) => finding.kind === 'dependency')
     .map((finding) => finding.prerequisite ?? finding.explanation);
@@ -56,7 +73,7 @@ function applyReview(r: Run): Stage {
   if (requestDecision(r, verdict.humanInput)) return 'review';
   const blocking = verdict.findings.filter((finding) => finding.kind === 'blocking');
   if (blocking.length) return fix(r, JSON.stringify(blocking));
-  if (dependencies.length && requestDecision(r, dependencyQuestion(dependencies.map((entry) => entry.description))))
+  if (requestDependencyDecision(r, dependencies))
     return 'review';
   r.approval = r.head;
   return 'checks';
@@ -216,7 +233,7 @@ function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['complete
 function afterImplementation(r: Run): Stage {
   const dependencies = registerDependencies(r, r.summary?.dependencies ?? []);
   if (requestDecision(r, r.summary?.humanInput)) return 'implement';
-  if (dependencies.length && requestDecision(r, dependencyQuestion(dependencies.map((entry) => entry.description))))
+  if (requestDependencyDecision(r, dependencies))
     return 'implement';
   return 'snapshot';
 }

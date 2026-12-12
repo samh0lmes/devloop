@@ -30,34 +30,51 @@ export function ticketPrompt(key: string) {
   ].join('\n');
 }
 
-function toolObject(value: unknown): Record<string, unknown> | undefined {
+function* toolObjects(value: unknown): Generator<Record<string, unknown>> {
   if (typeof value === 'string') {
-    try { return toolObject(JSON.parse(value)); } catch { return; }
+    let json: unknown;
+    try { json = JSON.parse(value); } catch { return; }
+    if (typeof json !== 'string') yield* toolObjects(json);
+    return;
   }
   if (Array.isArray(value)) {
-    for (const part of value) {
-      const object = toolObject(part);
-      if (object) return object;
-    }
+    for (const part of value) yield* toolObjects(part);
     return;
   }
   if (!value || typeof value !== 'object') return;
-  const object = value as Record<string, unknown>;
-  if (object.type === 'text') return toolObject(object.text);
-  return toolObject(object.issue) ?? object;
+  const result = value as Record<string, unknown>;
+  if (result.isError === true || result.is_error === true || result.status === 'rejected') return;
+  if (result.type === 'text' || result.type === 'input_text') {
+    yield* toolObjects(result.text);
+    return;
+  }
+  if (result.status === 'fulfilled' && 'value' in result) {
+    yield* toolObjects(result.value);
+    return;
+  }
+  if ('issue' in result || 'structuredContent' in result || 'structured_content' in result || 'content' in result) {
+    yield* toolObjects(result.issue);
+    yield* toolObjects(result.structuredContent ?? result.structured_content);
+    yield* toolObjects(result.content);
+    return;
+  }
+  yield result;
 }
 
 export function checkedTicket(p: Project, key: string, value: unknown, calls: Map<string, unknown>): Ticket {
   if (!calls.has('get_issue') || !calls.has('list_comments'))
     throw new Infrastructure('Linear MCP did not return the issue and comments. Check the supported tools and sign in to the selected CLI’s Linear MCP server.');
-  const issueRecord = toolObject(calls.get('get_issue'));
-  const verifiedTeam = issueRecord?.teamId ?? toolObject(issueRecord?.team)?.id ?? toolObject(calls.get('get_team'))?.id;
   const { identifier, title, description, url, labels, comments, links, teamId, incomplete } = ticketContextSchema.parse(value);
+  // Intake can read linked issues after the requested issue.
+  const issueRecord = [...toolObjects(calls.get('get_issue'))].find((record) =>
+    (record.identifier ?? record.id) === key && record.url === url);
+  const issueTeam = issueRecord?.teamId ?? [...toolObjects(issueRecord?.team)][0]?.id;
+  const verifiedTeam = issueTeam ?? [...toolObjects(calls.get('get_team'))].find(({ id }) => id === teamId)?.id;
   let source: URL;
   try { source = new URL(url); } catch { throw new Human('Linear returned an invalid issue URL'); }
   const [, workspace, kind, issue] = source.pathname.split('/');
   if (
-    (issueRecord?.identifier ?? issueRecord?.id) !== key || issueRecord?.url !== url ||
+    !issueRecord ||
     identifier !== key || source.origin !== 'https://linear.app' || source.username || source.password ||
     kind !== 'issue' || issue?.toUpperCase() !== key ||
     (p.linear.workspace && workspace !== p.linear.workspace) ||

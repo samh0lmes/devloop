@@ -629,3 +629,21 @@ test('an unchanged implementation that repeats a deferred prerequisite stops at 
   assert.equal(f.r.pendingInput, undefined);
   assert.deepEqual(f.calls, ['impl']);
 });
+
+test('an agreed implementation prerequisite reports the work still needed instead of asking again', async (t) => {
+  const f = fixture(t);
+  const description = 'Rebase onto the base branch containing DEMO-2 refund schema and services.';
+  const dependency = { key: 'demo-2-rebase', scope: 'implementation' as const, description, checks: [], blocksProgress: true };
+  f.r.stage = 'implement';
+  f.a.implement = async () => {
+    f.r.summary = { summary: 'Partial implementation', decisions: [], limitations: [], dependencies: [dependency] };
+  };
+  await f.run();
+  assert.equal(f.r.status, 'awaiting_human_input');
+  recordResponse(f.r, f.db, 'Use the updated base branch.');
+  await f.run();
+  assert.equal(f.r.status, 'blocked');
+  assert.equal(f.r.pendingInput, undefined);
+  assert.match(f.r.reason, /DEMO-2 refund schema/);
+  assert.match(f.r.reason, /Use the updated base branch/);
+});

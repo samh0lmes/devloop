@@ -18,6 +18,30 @@ test('Linear requires successful tool calls and verifies workspace identity', ()
   calls.set('get_issue', { id: 'DEMO-1', url: correct.url });
   assert.equal(checkedTicket(p, 'DEMO-1', correct, calls).identifier, 'DEMO-1');
 });
+test('Linear unwraps nested MCP results and verifies the original team and issue', () => {
+  const p = configSchema.parse(example).projects.demo;
+  const teamId = 'demo-team';
+  p.linear.teamIds = [teamId];
+  const issue = { identifier: 'DEMO-1', title: 'Synthetic task', description: '', teamId,
+    url: 'https://linear.app/example-workspace/issue/DEMO-1/synthetic-task',
+    comments: [], labels: [], links: [], incomplete: null };
+  const text = (value: unknown) => ({ type: 'text', text: JSON.stringify(value) });
+  const envelope = (raw: unknown) => [{ ...text({ status: 'fulfilled', value: { content: [text(raw)] } }), type: 'input_text' }];
+  const raw = { id: issue.identifier, teamId, url: issue.url };
+  const linked = { id: 'DEMO-2', teamId, url: 'https://linear.app/example-workspace/issue/DEMO-2/linked-task' };
+  const calls = new Map<string, unknown>([['get_issue', [envelope(raw), envelope(linked)]], ['list_comments', []]]);
+  assert.equal(checkedTicket(p, 'DEMO-1', issue, calls).identifier, 'DEMO-1');
+  for (const foreign of [
+    { ...raw, id: 'DEMO-2' },
+    { ...raw, teamId: 'another-team' },
+    { ...raw, url: issue.url.replace('example-workspace', 'other-workspace') },
+  ]) {
+    calls.set('get_issue', envelope(foreign));
+    assert.throws(() => checkedTicket(p, 'DEMO-1', issue, calls), /workspace or team/);
+  }
+  calls.set('get_issue', [text({ isError: true, content: [text(raw)] })]);
+  assert.throws(() => checkedTicket(p, 'DEMO-1', issue, calls), /workspace or team/);
+});
 test('malformed or incomplete review cannot accidentally approve a revision', () => {
   assert.equal(review.safeParse({ summary: 'Looks good.' }).success, false);
   assert.equal(
