@@ -35,6 +35,8 @@ test('prepare keeps the pinned base if main advances before the stage is saved',
     signal, remote,
   );
   await commit('initial');
+  p.repoPath = remote;
+  await git(['remote', 'add', 'origin', origin(r)], signal, remote);
   writeFileSync(join(root, 'git'),
     '#!/usr/bin/env node\n' +
     'const args=process.argv.slice(2).map((arg)=>arg=== ' + JSON.stringify(origin(r)) +

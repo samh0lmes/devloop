@@ -106,7 +106,7 @@ test('global, project and CLI models compose independently; unsupported effort o
     model: 'gpt-6.2-astra',
     effort: 'high',
   });
-  assert.deepEqual(m.review, models.review);
+  assert.deepEqual(m.review, { ...models.review, model: 'gpt-6.2-sol' });
   const catalog = Object.values(m).map((v) => ({
     model: v.model,
     supportedReasoningEfforts: [{ reasoningEffort: v.effort ?? 'medium' }],

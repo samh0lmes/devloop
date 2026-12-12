@@ -5,11 +5,13 @@ import {
   closeSync,
   constants,
   fstatSync,
+  globSync,
   openSync,
   readdirSync,
   readSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { z } from 'zod';
 
 const record = z.object({
@@ -193,6 +195,7 @@ export class RolloutMeter {
     { ino: number; bytes: number; pending: Buffer[] }
   >();
   private liveAttempt?: number;
+  private nativePaths = new Map<string, string>();
   followAttempt(attempt: number) {
     this.liveAttempt = attempt;
   }
@@ -225,7 +228,7 @@ export class RolloutMeter {
       u = p.usage,
       r = this.run;
     const stage = role === 'implementation' || role === 'remediation' ? 'implement' :
-      role.startsWith('qa-') ? 'checks' : 'review';
+      role.startsWith('qa-') ? 'checks' : role === 'ticket' ? 'fetch' : 'review';
     const old = this.db.db
       .prepare(
         'SELECT * FROM responses WHERE run=? AND thread=? AND response=?',
@@ -253,7 +256,7 @@ export class RolloutMeter {
     const at = Date.parse(e.timestamp);
     const reservation =
       this.history.findLast((x) => x.stage === stage && x.time <= at)
-        ?.attempt ?? (role.includes('-') ? Number(role.split('-').at(-1)) : undefined);
+        ?.attempt ?? (role === 'ticket' ? 1 : undefined) ?? (role.includes('-') ? Number(role.split('-').at(-1)) : undefined);
     const attempt = Number(
       previous?.attempt ?? this.liveAttempt ?? reservation,
     );
@@ -323,6 +326,18 @@ export class RolloutMeter {
   }
   scan(onlyRole?: string) {
     const root = join(this.run.dir, 'sessions');
+    const native = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
+    for (const [role, ids] of Object.entries(this.run.nativeSessions ?? {})) {
+      if (onlyRole && role !== onlyRole) continue;
+      for (const id of ids) {
+        if (!/^[a-f0-9-]{36}$/i.test(id)) continue;
+        const path = this.nativePaths.get(id) ?? globSync('*/*/*/rollout-*-' + id + '.jsonl', { cwd: native })[0];
+        if (path) {
+          this.nativePaths.set(id, path);
+          this.read(join(native, path), role);
+        }
+      }
+    }
     const walk = (path: string, role: string) => {
       for (const e of children(path)) {
         if (e.isDirectory()) walk(join(path, e.name), role);
@@ -359,7 +374,7 @@ export function recordClaudeResponse(
        output=max(output,excluded.output)`,
   ).run(
     r.id, 'claude:' + thread, id, String(r.turns), r.stage, model,
-    r.stage === 'implement' ? (r.implementationAttempt ?? r.turns) : r.turns,
+    r.stage === 'implement' ? (r.implementationAttempt ?? r.turns) : Math.max(1, r.turns),
     u.input_tokens, u.cached_input_tokens, u.output_tokens,
   );
   r.tokens = totals(r, db).grossTokens;
@@ -508,7 +523,7 @@ export async function meterAgent<T>(
   tick();
   if (fault) throw fault;
   meter.followAttempt(
-    r.stage === 'implement' ? (r.implementationAttempt ?? r.turns) : r.turns,
+    r.stage === 'implement' ? (r.implementationAttempt ?? r.turns) : Math.max(1, r.turns),
   );
   const initialResponses = totals(r, db).responses;
   const timer = setInterval(tick, 150);

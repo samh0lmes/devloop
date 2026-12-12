@@ -44,7 +44,7 @@ test('detached worker publishes live usage, warns at 80%, kills a still-running 
   const env = {
     ...process.env,
     DEVLOOP_HOME: root,
-    DEMO_CODEX_KEY: 'fixture',
+    CODEX_HOME: join(root, 'codex-profile'),
     PATH: root + ':' + process.env.PATH,
   };
   const cli = (...args: string[]) =>
@@ -58,15 +58,16 @@ test('detached worker publishes live usage, warns at 80%, kills a still-running 
     db.db.close();
     rmSync(root, { recursive: true, force: true });
   });
+  writeFileSync(join(root, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(
-    join(root, 'docker'),
+    join(root, 'codex'),
     `#!/usr/bin/env node
 const fs=require('node:fs'),args=process.argv.slice(2);
-if(args[0]!=='run'||args.includes('devloop-check')||args.includes('--input-type=module'))process.exit(0);
-const m=args.find(a=>a.includes(',dst=/codex') && a.includes('implementation'));
-const dir=m.split(',')[1].slice(4)+'/sessions';fs.mkdirSync(dir,{recursive:true});
-console.log(JSON.stringify({session:'thread-a'}));
-const append=(id,output)=>fs.appendFileSync(dir+'/rollout.jsonl',JSON.stringify({timestamp:new Date().toISOString(),type:'token_usage_record',payload:{thread_id:'thread-a',turn_id:'turn',response_id:id,model:'recorded-model',usage:{input_tokens:100,cached_input_tokens:90,output_tokens:output}}})+'\\n');
+if(args[0]==='mcp'){console.log('[]');process.exit();}
+const dir=process.env.CODEX_HOME+'/sessions/2026/12/11';fs.mkdirSync(dir,{recursive:true});
+const id='69ede890-999a-4f02-8b56-f3e92e9d7e46';
+console.log(JSON.stringify({type:'thread.started',thread_id:id}));
+const append=(response,output)=>fs.appendFileSync(dir+'/rollout-fixture-'+id+'.jsonl',JSON.stringify({timestamp:new Date().toISOString(),type:'token_usage_record',payload:{thread_id:id,turn_id:'turn',response_id:response,model:'recorded-model',usage:{input_tokens:100,cached_input_tokens:90,output_tokens:output}}})+'\\n');
 append('1',8);
 const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(join(root, 'go'))})){append('2',2);clearInterval(timer);}},30);
 setTimeout(()=>process.exit(9),12000);

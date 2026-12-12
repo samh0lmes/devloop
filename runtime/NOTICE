@@ -1,5 +1,0 @@
-codex-bwrap.json is a modified version of the Moby project's Apache-2.0 seccomp profile.
-Source: moby/moby commit 0367cbeb49b9d98cb0b4f51e95f7b54b4803e76c, vendor/github.com/moby/profiles/seccomp/default.json.
-Upstream Git blob: 77df9d19e844f4403e41e401aca25ab28861e317.
-Devloop added eight amd64/arm64 syscall rules for non-root bubblewrap namespace and mount setup.
-See LICENSE-moby-profiles.

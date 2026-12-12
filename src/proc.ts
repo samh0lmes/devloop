@@ -78,6 +78,9 @@ export async function command(
     child.on('close', (code) => {
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', abort);
+      if (!fault && pending && opts.onLine) {
+        try { opts.onLine(pending); } catch (e) { fault = e as Error; }
+      }
       if (fault) reject(fault);
       else resolve({ code: code ?? 128, out, err });
     });

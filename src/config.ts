@@ -77,11 +77,14 @@ const limitOverrides = z.preprocess((value) => {
 }, limits.partial());
 export const projectSchema = z.strictObject({
   linear: z.strictObject({
-    workspaceId: z.string().min(1),
-    teamIds: z.array(z.string().min(1)).min(1),
-    prefixes: z.array(prefix).min(1),
-    authEnv: envKey,
-  }),
+    workspaceId: z.string().min(1).optional(), // Legacy config
+    workspace: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(),
+    teamIds: z.array(z.string().min(1)).optional(),
+    prefixes: z.array(prefix).default([]),
+    mcp: safeName.default('linear'),
+    authEnv: envKey.optional(), // Legacy config
+
+  }).default({ prefixes: [], mcp: 'linear' }),
   github: z.strictObject({
     repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
     account: z.string().min(1),
@@ -165,7 +168,7 @@ export function selectProject(config: Config, key: string, explicit?: string) {
   const pre = ticketKey.parse(key).split('-')[0];
   const matches = Object.entries(config.projects).filter(
     ([name, p]) =>
-      p.linear.prefixes.includes(pre) && (!explicit || explicit === name),
+      (pre === 'TASK' || p.linear.prefixes.includes(pre) || (!!explicit && !p.linear.prefixes.length)) && (!explicit || explicit === name),
   );
   if (matches.length !== 1)
     throw Error(
@@ -180,7 +183,7 @@ export function resolveModels(
   p: Project,
   flags: z.infer<typeof modelOverrides>,
 ): StageModels {
-  function select(stage: AgentStage, initial: Model): Model {
+  function select(stage: AgentStage, initial: Partial<Model>): Model {
     let selected: Partial<Model> = initial;
     for (const layer of [cfg.models[stage], p.models?.[stage], flags[stage]]) {
       if (!layer) continue;
@@ -189,33 +192,31 @@ export function resolveModels(
       selected = { ...selected, ...layer };
     }
     const kind = selected.provider ?? 'codex';
-    if (kind === 'claude' && selected.effort)
-      throw Error('Claude Code effort uses provider defaults. Remove effort for ' + stage);
-    if (!selected.model && kind === 'claude')
-      throw Error('Set a Claude Code model for ' + stage);
-    const name = selected.model ?? 'sol';
+    if (kind === 'claude' && selected.effort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(selected.effort))
+      throw Error('Unsupported Claude Code effort for ' + stage);
+    const name = selected.model ?? 'default';
     if (kind === 'codex')
       return model.parse({
         provider: kind,
         model: cfg.aliases[name] ?? name,
-        effort: selected.effort ?? 'medium',
+        ...(selected.effort && { effort: selected.effort }),
       });
-    return model.parse({ provider: kind, model: name });
+    return model.parse({ provider: kind, model: name, ...(selected.effort && { effort: selected.effort }) });
   }
-  const initial = { model: 'sol', effort: 'medium' } as const;
+  const initial = { model: 'default' } as const;
   const implementation = select('implementation', initial);
   return {
     implementation,
-    review: select('review', initial),
+    review: select('review', { provider: agentProvider(implementation) }),
     remediation: select('remediation', implementation),
-    qa: select('qa', initial),
+    qa: select('qa', { provider: agentProvider(implementation) }),
   };
 }
 export function validateModels(models: StageModels, catalog: Catalog, qa = false) {
   const stages = qa ? stageNames : stageNames.filter((stage) => stage !== 'qa');
   for (const stage of stages) {
     const m = models[stage];
-    if (!m || agentProvider(m) !== 'codex') continue;
+    if (!m || agentProvider(m) !== 'codex' || m.model === 'default') continue;
     const entry = catalog.find((e) => e.model === m.model);
     if (
       !entry?.supportedReasoningEfforts.some(
@@ -247,19 +248,14 @@ export function validateModels(models: StageModels, catalog: Catalog, qa = false
 export const example = {
   version: 1,
   aliases: { sol: 'gpt-6.2-sol', astra: 'gpt-6.2-astra' },
-  models: {
-    implementation: { model: 'sol', effort: 'medium' },
-    review: { model: 'sol', effort: 'medium' },
-    qa: { model: 'sol', effort: 'medium' },
-  },
+  models: { implementation: { provider: 'codex' } } as z.infer<typeof modelOverrides>,
   limits: { ...provisionalLimits },
   projects: {
     demo: {
       linear: {
-        workspaceId: 'example-workspace-id',
-        teamIds: ['example-team-id'],
+        workspace: 'example-workspace',
         prefixes: ['DEMO'],
-        authEnv: 'DEMO_LINEAR_TOKEN',
+        mcp: 'linear',
       },
       github: { repo: 'example-org/example-app', account: 'example-user' },
       repoPath: '/absolute/path/to/demo',
@@ -267,7 +263,6 @@ export const example = {
       instructions:
         'Follow repository AGENTS.md and existing conventions. Keep changes scoped to the ticket.',
       image: 'devloop-runner:local',
-      codex: { apiKeyEnv: 'DEMO_CODEX_KEY' },
       setup: [],
       teardown: [],
       checks: [{ name: 'Unit tests', argv: ['npm', 'test'] }],

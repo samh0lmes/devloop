@@ -1,62 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import {
-  cpSync,
-  mkdtempSync,
-  mkdirSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-  rmSync,
-} from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { runAgent, agentStatus } from '../src/agent.ts';
 
-test('worker stops on a confirmed sandbox fault; a normal failed patch can continue', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'devloop-worker-')),
-    app = fileURLToPath(new URL('../', import.meta.url));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true });
-  mkdirSync(join(root, 'src'));
-  for (const pkg of ['@openai', 'zod'])
-    symlinkSync(
-      realpathSync(join(app, 'node_modules', pkg)),
-      join(root, 'node_modules', pkg),
-    );
-  for (const name of ['worker.ts', 'contract.ts'])
-    cpSync(join(app, 'src', name), join(root, 'src', name));
-  writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-  writeFileSync(
-    join(root, 'node_modules', '.bin', 'codex'),
-    `#!/usr/bin/env node
-if(process.argv.includes('sandbox'))process.exit(process.env.FIXTURE_PROBE==='broken'?1:0);
-const emit=x=>console.log(JSON.stringify(x));
-emit({type:'thread.started',thread_id:'fixture'});
-emit({type:'item.completed',item:{type:'file_change',status:'failed',changes:[]}});
-emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({humanInput:null,summary:'ok',decisions:[],limitations:[],dependencies:[],browserScenarios:[]})}});
-emit({type:'turn.completed',usage:{input_tokens:2,cached_input_tokens:0,output_tokens:1}});
-`,
-    { mode: 0o755 },
-  );
-  function worker(probe: string) {
-    return spawnSync(process.execPath, [join(root, 'src', 'worker.ts')], {
-      cwd: root,
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: root, FIXTURE_PROBE: probe },
-      input: JSON.stringify({
-        role: 'implementation',
-        model: { model: 'fixture', effort: 'medium' },
-        prompt: 'fixture',
-      }),
-    });
-  }
-  const failed = worker('broken');
-  assert.equal(failed.status, 1, failed.stderr);
-  assert.match(failed.stdout, /infrastructure/);
-  assert.doesNotMatch(failed.stdout, /"result"/);
-  const ok = worker('ok');
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /"result"/);
+test('Codex lifecycle handles parallel sessions, cancellation, missing capabilities and failed auth', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'devloop-cli-runner-'));
+  const dirs = ['first', 'second'].map((name) => join(root, name));
+  for (const path of dirs) mkdirSync(path);
+  const prior = process.env.PATH;
+  process.env.PATH = root + ':' + prior;
+  t.after(() => {
+    process.env.PATH = prior;
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+const { randomUUID } = require('crypto');
+const args = process.argv.slice(2);
+const emit = (event) => console.log(JSON.stringify(event));
+if (args[0] === '--version') { console.log('codex fixture'); process.exit(); }
+if (args[0] === 'login') process.exit(1);
+if (args[0] === 'mcp') { console.log('[]'); process.exit(); }
+const id = args.includes('resume') ? args[args.indexOf('resume') + 1] : randomUUID();
+const prompt = fs.readFileSync(0, 'utf8');
+if (prompt === 'auth') { console.error('401 unauthorized credential fixture-secret'); process.exit(1); }
+emit({ type: 'thread.started', thread_id: id });
+if (prompt === 'cancel') setInterval(() => {}, 1000);
+else {
+  const value = { cwd: process.cwd(), prompt };
+  emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } });
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: {
+    input_tokens: 3, cached_input_tokens: 1, output_tokens: 2
+  } }));
+}
+`, { mode: 0o700 });
+  const input = {
+    model: { model: 'default' }, role: 'review' as const, cwd: dirs[0],
+    schema: z.strictObject({ cwd: z.string(), prompt: z.string() }),
+    prompt: 'test', signal: AbortSignal.timeout(10000), timeout: 9000,
+  };
+  assert.equal((await agentStatus('codex', root, input.signal)).authenticated, false);
+  await assert.rejects(runAgent({ ...input, linearMcp: 'linear' }), /not enabled/);
+  await assert.rejects(runAgent({ ...input, prompt: 'auth' }), (error: Error) =>
+    /authentication or access failed/.test(error.message) && !error.message.includes('fixture-secret'));
+  const abort = new AbortController();
+  const [a, b] = await Promise.all(dirs.map((cwd) => runAgent({ ...input, cwd, prompt: cwd })));
+  assert.notEqual(a.session, b.session);
+  assert.deepEqual(a.value, { cwd: realpathSync(dirs[0]), prompt: dirs[0] });
+  assert.deepEqual(b.value, { cwd: realpathSync(dirs[1]), prompt: dirs[1] });
+  const resumed = await runAgent({ ...input, session: a.session });
+  assert.equal(resumed.session, a.session);
+  await assert.rejects(runAgent({ ...input, prompt: 'cancel', signal: abort.signal,
+    onSession() { abort.abort(); },
+  }), /Interrupted/);
 });

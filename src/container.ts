@@ -1,15 +1,12 @@
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Infrastructure } from './contract.ts';
 import { command, success } from './proc.ts';
 import { work, bare, hostEnv } from './git.ts';
 import type { Run } from './state.ts';
-import { agentProvider, type Model } from './config.ts';
 
 export const containerName = (r: Run) => 'devloop-' + r.id;
-export const bwrapMarker = (r: Run) =>
-  join(r.dir, '..', '..', 'codex-bwrap.enabled');
 export const networkName = (r: Run) => r.p.network ?? 'devloop-' + r.project;
 export async function prepareNetwork(r: Run, signal: AbortSignal) {
   const args = [
@@ -72,15 +69,12 @@ export const sweep = (r: Run) => sweepId(r.id);
 
 export async function container(
   r: Run,
-  role: 'catalog' | 'implementation' | 'review' | 'qa' | 'command',
+  role: 'implementation' | 'review' | 'command',
   argv: string[],
   s: AbortSignal,
   input?: string,
   onLine?: (line: string) => void,
-  tryBwrap = false,
-  selection?: { model: Model; home: string },
 ) {
-  const claude = !!selection && agentProvider(selection.model) === 'claude';
   const env = hostEnv();
   const uid = process.getuid!(),
     gid = process.getgid!();
@@ -115,40 +109,11 @@ export async function container(
       'type=bind,src=' + src + ',dst=' + dst + (ro ? ',readonly' : ''),
     );
   }
-  if (
-    !claude && (role === 'implementation' || role === 'review' || role === 'qa') &&
-    (tryBwrap || existsSync(bwrapMarker(r)))
-  ) {
-    const profile = fileURLToPath(
-      new URL('../runtime/codex-bwrap.json', import.meta.url),
-    );
-    args.push('--security-opt', 'seccomp=' + profile);
-  }
-  if (
-    argv.includes('/opt/devloop/src/worker.ts') ||
-    argv.includes('/opt/devloop/src/claude-worker.ts')
-  ) {
-    // The host controller and worker wire protocol must upgrade together.
-    mount(
-      fileURLToPath(new URL(claude ? './claude-worker.ts' : './worker.ts', import.meta.url)),
-      claude ? '/opt/devloop/src/claude-worker.ts' : '/opt/devloop/src/worker.ts',
-      true,
-    );
-    if (role !== 'catalog')
-      mount(join(r.dir, 'ticket-context'), '/devloop-context', true);
-    mount(
-      fileURLToPath(new URL('./contract.ts', import.meta.url)),
-      '/opt/devloop/src/contract.ts',
-      true,
-    );
-  }
   args.push('--network', networkName(r));
-  if (role !== 'catalog') {
-    mount(realpathSync(work(r)), work(r), role === 'review' || role === 'qa');
-    mount(realpathSync(bare(r)), bare(r), true);
-    mount(realpathSync(join(work(r), '.git')), join(work(r), '.git'), true);
-    args.push('-w', work(r));
-  }
+  mount(realpathSync(work(r)), work(r), role === 'review');
+  mount(realpathSync(bare(r)), bare(r), true);
+  mount(realpathSync(join(work(r), '.git')), join(work(r), '.git'), true);
+  args.push('-w', work(r));
   if (role === 'command') {
     args.push('--env', 'DEVLOOP_RUN_ID=' + r.id);
     const artifacts = join(r.dir, 'artifacts');
@@ -172,48 +137,6 @@ export async function container(
       writeFileSync(path, JSON.stringify(r.decisions), { mode: 0o600 });
       mount(path, '/devloop-decisions.json', true);
       args.push('--env', 'DEVLOOP_DECISIONS_FILE=/devloop-decisions.json');
-    }
-  } else if (claude) {
-    const ref = r.p.claude?.apiKeyEnv;
-    if (!ref || !process.env[ref])
-      throw new Infrastructure('Missing Claude Code API key reference' + (ref ? ' ' + ref : ''));
-    const home = join(r.dir, 'claude-sessions', selection!.home);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    mount(home, '/devloop-claude', false);
-    env.ANTHROPIC_API_KEY = process.env[ref];
-    args.push('--env', 'ANTHROPIC_API_KEY', '--env', 'CLAUDE_CONFIG_DIR=/devloop-claude');
-  } else {
-    if (!r.p.codex) throw new Infrastructure('Missing Codex credential configuration');
-    const dir = join(
-      r.dir,
-      'sessions',
-      selection?.home ?? (role === 'review' ? 'review-' + (r.reviewThread?.turn ?? r.turns) : role),
-    );
-    if (role === 'catalog') {
-      args.push('--tmpfs', '/codex:rw,mode=0700,uid=' + uid + ',gid=' + gid);
-    } else {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if ('authFile' in r.p.codex) {
-        // Docker Desktop cannot create a nested file mount in a macOS-backed Codex home.
-        args.push('--tmpfs', '/codex:rw,mode=0700,uid=' + uid + ',gid=' + gid);
-        const sessions = join(dir, 'sessions');
-        mkdirSync(sessions, { recursive: true, mode: 0o700 });
-        mount(dir, '/devloop-state', false);
-        mount(sessions, '/codex/sessions', false);
-        args.push('--env', 'CODEX_SQLITE_HOME=/devloop-state');
-      } else {
-        mount(dir, '/codex', false);
-      }
-    }
-    args.push('--env', 'CODEX_HOME=/codex');
-    if ('apiKeyEnv' in r.p.codex) {
-      env.CODEX_API_KEY = process.env[r.p.codex.apiKeyEnv];
-      if (!env.CODEX_API_KEY)
-        throw new Infrastructure('Missing ' + r.p.codex.apiKeyEnv);
-      args.push('--env', 'CODEX_API_KEY', '--env', 'OPENAI_API_KEY');
-      env.OPENAI_API_KEY = env.CODEX_API_KEY;
-    } else {
-      mount(realpathSync(r.p.codex.authFile), '/codex/auth.json', true);
     }
   }
   try {

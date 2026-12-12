@@ -1,68 +1,44 @@
 # Devloop
 
-Devloop runs Linear tickets through implementation, independent review, local verification and GitHub pull request handoff. It runs on one Mac or Linux machine. A person makes final decisions and merges the PR.
+Devloop runs a Linear ticket or a task description through implementation, independent review, local verification, and GitHub pull request handoff. It runs on one Mac or Linux machine. A person makes the final decisions and merges the PR.
 
 ## Setup with an agent
 
-You can start this from any directory. Copy the prompt into your coding agent
-and replace the placeholder with the clone URL from this repository’s **Code**
-menu. The agent will help you sign in, install Devloop, and start the dashboard.
-Open the dashboard URL it returns. For manual installation, see [Local setup](#local-setup).
+Copy this prompt into your coding agent from any directory. Replace the placeholder with the clone URL from this repository’s **Code** menu.
 
 ```text
-Help me install and configure Devloop for my project.
-The Devloop clone URL is <paste the clone URL here>.
+Help me install and configure Devloop. Its clone URL is <paste the clone URL>.
 
-Find an existing Devloop checkout and reuse it if it matches this repository.
-If I do not have a checkout yet, clone the repository into ~/devloop or another
-unused directory, then work from that checkout.
+Reuse my existing Devloop checkout if it matches the URL. Otherwise clone it
+into ~/devloop or another unused directory. Read Local setup and Providers in
+README.md and use examples/config.example.json as the starting point.
 
-Check GitHub sign-in with `gh auth status --hostname github.com`. If sign-in is
-needed to clone the repository or access my project, run
-`gh auth login --hostname github.com --web` in an interactive terminal, or give
-me that exact command if I need to run it myself. Tell me how to complete the
-browser sign-in, then verify that the GitHub account in my project profile can
-access the project's repository.
+Check Node, Git, Docker, gh, and the coding agent I want to use. Reuse the
+existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
+codex login, or claude auth login in an interactive terminal. For Linear
+tickets, reuse the named Linear MCP server in my selected coding CLI, or
+guide me through adding and signing into the official Linear MCP server.
+Keep credentials in their respective tools. Never ask for credential values.
 
-Read the Local setup and Providers sections of README.md,
-examples/config.example.json, and src/config.ts. Check that Node, Git,
-GitHub CLI, and Docker are available. Install Devloop and build or select the
-runner image for my provider choices.
+Run npm ci, npm link, and build or select my project’s verification image.
+Use devloop init only if my private config does not exist. Preserve all
+existing projects and run history in $DEVLOOP_HOME or ~/.devloop. Configure
+the repository, expected GitHub account, verification commands, and the
+Linear workspace and prefixes if I want ticket runs. Keep the agent’s CLI
+model defaults unless I choose overrides. Keep browser QA scripted unless
+I choose a separate QA agent.
 
-Find my private config at `$DEVLOOP_HOME/config.json` or `~/.devloop/config.json`.
-Use the existing profile if there is one. If Devloop is new, help me install it
-and run `devloop init`. Preserve existing projects and run history. Ask only for
-details you cannot infer, such as which project or provider I want. If Linear
-still needs a key, guide me to Settings → Account → Security & Access in my
-workspace to create a personal API key with Read access to the project's team.
+With my approval to run an inference probe, run devloop doctor --project
+<project>. To verify Linear, add --linear-ticket <a ticket I can read>.
+Tell me which capabilities were verified and how to resolve any blockers.
 
-Help me choose a provider and model for implementation, review, remediation,
-and browser QA. Explain whether each choice should be an installation default,
-a project override, or a one-off setting in New Run. Leave remediation inherited
-and browser QA scripted-only unless I ask for separate providers for them.
-
-For Codex, configure `codex.apiKeyEnv` or a file-backed `codex.authFile` and choose
-a model and reasoning effort supported by my account. For Claude Code, configure
-`claude.apiKeyEnv`, choose an explicit Claude model ID, and build or select a
-runner image that includes Claude Code. Save variable names in the config and
-tell me how to make the values available in my launcher shell. Never ask me to
-paste credentials into chat or print their values.
-
-Edit the private config and run `devloop doctor --project <project>`. Tell me
-which checks passed and which setup steps still need my attention.
-
-Run `devloop ui` yourself in the shell that has the configured environment and
-leave the dashboard running. Give me the exact URL it prints as a clickable
-link and tell me to open New Run. If you cannot launch it with my environment,
-give me the exact launch command to run in my terminal and tell me to open the
-URL it prints. Ask before starting a ticket or making a paid provider call.
+Run devloop ui and give me the exact local URL it prints. Leave it running
+and show me how to open New Run. Ask before starting the first workflow.
 ```
 
 ## Local setup
 
-Install Node 24.12 or later, Git, GitHub CLI and Docker. If you already have a
-Devloop checkout, run the installation commands from it. For a fresh checkout,
-replace `YOUR_DEVLOOP_CLONE_URL` with the URL from the repository’s **Code** menu.
+Install Node 24.12+, Git, GitHub CLI, Docker, and at least one of Codex CLI or Claude Code. Reuse an authenticated CLI session or sign in with `gh auth login --hostname github.com` and either `codex login` or `claude auth login`. Use your organization’s approved sign-in and configuration for managed accounts.
 
 ```sh
 git clone 'YOUR_DEVLOOP_CLONE_URL' ~/devloop
@@ -73,62 +49,64 @@ docker build -t devloop-runner:local .
 devloop init
 ```
 
-Edit `~/.devloop/config.json` using [the fictional example](examples/config.example.json). Set the GitHub repository and expected account, the matching local checkout, Linear workspace and team IDs, ticket prefixes, and your image and verification commands. Use the environment variable **names** in the config and set their values in the shell that launches Devloop. The `github.tokenEnv` field is optional when the configured account is already authenticated in GitHub CLI. Use read/write permissions for draft PRs, branches, and any configured GitHub Actions workflow.
+Edit `~/.devloop/config.json` using the [fictional example](examples/config.example.json). Set the GitHub repository and expected active account, the matching local checkout, and the base branch. Use a verification image with your project’s test and browser tooling. Application test settings can refer to environment variable names through `checkEnv`. Docker receives those references only for verification. Your coding CLI keeps its own sign-in, policy and session history.
 
 ```sh
 devloop doctor --project demo
 devloop ui
+devloop run --project demo --task "Add a filter for exhibits currently on display."
 devloop run DEMO-123 --project demo
-devloop run DEMO-124 --project demo
 ```
 
-Open the loopback address printed by the UI command. The dashboard lists active tickets, their current stages, saved questions and decisions, logs, independent usage, and lifecycle controls. Workers inherit only the launcher environment available at startup. Keep the machine awake for background runs. Use `--foreground` to wait for a result.
+`doctor` checks the GitHub account and repository, runner image, available browser prerequisites, and actual headless execution for configured providers. The headless check makes a small inference call. Open the loopback address printed by `devloop ui`. In **New Run**, choose a project, enter a Linear ticket or a task description, and select the providers you want. Keep the machine awake for background runs. Use `--foreground` to wait in your terminal.
 
-The default `DEVLOOP_HOME` is `~/.devloop`. Choose an owner-only directory outside any Git checkout for another installation. Config, per-project SQLite databases, worktrees, logs, session transcripts and artifacts live there. Keep provider keys and private profiles outside the checkout. Run images, configured hooks, browser flows and test services are trusted local resources.
+### Linear tickets
+
+In the implementation agent’s CLI, configure a user-scope remote Linear MCP server, then complete its interactive OAuth flow. Set `linear.mcp` to the server name, `linear.workspace` to the slug in your issue URL, and `linear.prefixes` to your ticket prefixes. For example:
+
+```sh
+# Codex
+codex mcp add linear --url https://mcp.linear.app/mcp
+codex mcp login linear
+
+# Claude Code
+claude mcp add --scope user --transport http linear https://mcp.linear.app/mcp
+# In Claude Code, run /mcp and authenticate Linear.
+```
+
+```sh
+devloop doctor --project demo --linear-ticket DEMO-123
+```
+
+An enabled server is only a configured capability. The ticket probe requires successful issue and comment tool calls in the headless CLI and verifies the workspace and ticket identity. If your organization blocks headless MCP or requires interactive approval for a tool, follow its policy. Task descriptions work without Linear. [Linear MCP setup](https://linear.app/docs/mcp)
+
+Ticket intake uses one structured agent invocation to retrieve requirements, comments, and linked context through the existing CLI OAuth connection. Devloop has no separate Linear API client or OAuth token store. Before this change, its direct Linear API usage was read-only ticket intake. Branch checks, duplicate PR detection, CI, and handoff remain deterministic Git and GitHub CLI operations. Devloop currently makes no Linear ticket updates.
 
 ### Upgrading an existing installation
 
-Finish or stop workers using the previous executable before upgrading. Keep the same `DEVLOOP_HOME`, project keys and directory paths. The current version reads existing configuration, run history and Codex sessions in place. Old runs keep their saved profiles and model choices, including the previous use of the implementation thread for fixes and scripted browser QA. New runs resolve their own configuration. `init` refuses to overwrite an existing profile.
+Stop previous workers and keep the same `DEVLOOP_HOME`, project names, and data directories. Old provider credential fields and `linear.authEnv` are accepted in version 1 config but unused. Remove them after setting up CLI sign-in and MCP. Existing run records, worktrees, response counts, and old transcripts stay in place. When an old container session cannot be continued by the native CLI, Devloop starts a new session with the stored ticket context, decisions, and existing worktree. Native sessions continue by exact ID. `init` refuses to overwrite an existing profile.
+
+Keep Devloop config, SQLite databases, logs, worktrees, and artifacts in the owner-only `DEVLOOP_HOME` outside Git. Native transcripts stay in the provider’s local session store under its retention rules. Deleting a Devloop run does not delete provider-owned transcripts.
 
 ## Providers
 
-`models` accepts `implementation`, `review`, `remediation` and `qa`. Global defaults are overlaid by project settings and New Run selections or CLI flags. A run saves its resolved models and project credential references. Remediation inherits implementation settings by default and continues the same session when the provider and settings match. Different settings start a separate remediation session.
+Devloop invokes **Codex** with `codex exec --json` and **Claude Code** with `claude -p --output-format stream-json`. Both reuse the CLI’s existing sign-in. Devloop does not copy auth files or export provider API keys to agents or verification containers. Managed settings and approval requirements still apply. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Claude Code headless mode](https://code.claude.com/docs/en/headless)
 
-- **Codex** uses the existing SDK and its authenticated model catalog. Set `codex.apiKeyEnv` or `codex.authFile`. The file option is a read-only mount of an existing file-backed Codex login. Models and reasoning effort must be available to the configured account. [Codex model documentation](https://developers.openai.com/codex/models/)
-- **Claude Code** uses the headless CLI with `claude.apiKeyEnv`. Build a runner with an explicit supported CLI release, for example `docker build --build-arg CLAUDE_CODE_VERSION=2.1.341 -t devloop-runner:claude .`, then set that project’s `image`. Use an explicit Claude model ID. Claude uses its default reasoning effort. Its tools can inspect code and edit the implementation worktree. Devloop runs shell verification and browser scripts. Devloop saves streamed token usage and reports incomplete invocations when the CLI stops before providing all telemetry. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
-- **Browser QA** executes configured scripts in a fresh browser container. Setting a QA provider also runs a read-only assessment of recorded observations against reviewed expectations. Scripted passes are required for browser verification. The default is scripted-only. Use `--scripted-qa` to opt out of the agent assessment for a run.
+Set the provider, model, and optional reasoning effort for implementation, review, remediation, or QA. Omit model and effort to use CLI defaults. Select `--provider claude` for a Claude workflow. Review inherits the implementation **provider** unless you configure it separately. Remediation inherits implementation settings and resumes the same session when the provider and settings match.
 
 ```sh
-devloop run DEMO-125 --project demo --provider codex --model sol \
-  --review-provider claude --review-model YOUR_CLAUDE_MODEL
-devloop run DEMO-126 --project demo --remediation-provider codex \
-  --remediation-model astra --qa-provider claude --qa-model YOUR_CLAUDE_MODEL
+devloop run DEMO-123 --project demo --provider codex --model astra --effort high --review-provider claude
 ```
 
-Codex and Claude authenticate independently. Claude uses an explicit API key and isolated session home. Agent containers receive the selected provider’s credentials. Verification and browser containers receive only configured application environment references. Reported usage includes provider, model, stage and implementation attempt. Budget limits are enforced on usage observed by Devloop.
+Agents run locally in dedicated worktrees. Codex uses its native workspace-write and read-only sandboxes according to stage. Claude Code uses stage-specific file tools with its permission rules. Use Devloop with repositories and local tool configurations you trust. Native agents share the OS user and the CLI’s sign-in. Devloop isolates worktrees, sessions, response accounting, and configured verification credentials by run and role. It does not create an OS account or managed sandbox per workflow. Verification, browser scripts, and test services run in Docker.
 
-For example, to use Codex for implementation and Claude Code for review, merge
-this fragment into the project entry under `projects.<project>`. Set
-`YOUR_CLAUDE_MODEL_ID` to a model available to your Anthropic account. Both
-credential variables must be available in the shell that launches Devloop.
-
-```json
-{
-  "image": "devloop-runner:claude",
-  "codex": { "apiKeyEnv": "DEVLOOP_CODEX_KEY" },
-  "claude": { "apiKeyEnv": "DEVLOOP_CLAUDE_KEY" },
-  "models": {
-    "implementation": { "provider": "codex", "model": "sol", "effort": "medium" },
-    "review": { "provider": "claude", "model": "YOUR_CLAUDE_MODEL_ID" }
-  }
-}
-```
+Browser QA runs the configured scripts and requires scenario evidence. An optional QA agent assesses the recorded observations in a separate read-only session. Use `--scripted-qa` to keep the default scripted-only behavior. Run budgets preserve per-response usage from the local Codex rollout and streamed Claude output.
 
 ## Concurrency and verification
 
 Set `concurrency` in the private config. The default is 2 active workers across projects in an installation. At capacity, a start or resume returns an error and can be retried when a slot is free. Each run has its own Git repository, worktree, branch, container name, sessions, usage and state. A worker exclusively owns its ticket, and another profile for the same GitHub repository cannot execute that ticket simultaneously.
 
-Every command has a fresh Docker container with its own filesystem mounts and loopback. App servers and browsers for one check share its container and use an in-container ready URL such as `http://127.0.0.1:3000`. Use a fresh browser context or profile for each flow. Devloop does not publish those ports on the host.
+Each verification command has a fresh Docker container with its own filesystem mounts and loopback. App servers and browsers for one check share its container and use an in-container ready URL such as `http://127.0.0.1:3000`. Use a fresh browser context or profile for each flow. Devloop does not publish those ports on the host.
 
 PostgreSQL, Redis and other services reached through configured environment references can be shared, including across projects. Devloop serializes setup, verification probes, checks, browser QA and teardown across the installation. Use dedicated test services and idempotent hooks. Scope persistent fixtures, caches, and test namespaces with `DEVLOOP_RUN_ID` or reset them within a serialized stage. The lease protects overlapping stages. External users of a shared service and separate Devloop installations need their own isolation.
 
@@ -151,7 +129,7 @@ Pausing releases the worker slot while preserving state. Cancellation is termina
 
 Budget overrides use repeated `--limit NAME=VALUE` flags. `devloop budget` changes the limits of a stopped run. Project defaults and one-off limits are documented by the [configuration schema](src/config.ts). Devloop pins the Git revision for each review, verification and CI check before requesting review.
 
-For a prepared Codex run, `devloop doctor TICKET` tests the runner sandbox without inference. If a Docker installation blocks bubblewrap's namespace setup, `devloop doctor TICKET --enable-bwrap` can test the bundled profile before applying it to that local project. See [the profile notice](runtime/NOTICE).
+For a prepared run, `devloop doctor TICKET` checks the verification worktree mount without inference.
 
 ## Tests
 

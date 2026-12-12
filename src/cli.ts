@@ -18,12 +18,13 @@ import {
   provider,
   stageNames,
   modelOverrides,
+  ticketKey,
 } from './config.ts';
 import { Store, newRun } from './state.ts';
 import { recordResponse } from './human.ts';
 import { Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
-import { bwrapMarker, sweep } from './container.ts';
+import { sweep } from './container.ts';
 import { reconcile, threshold } from './usage.ts';
 import { execute } from './engine.ts';
 import { doctor } from './doctor.ts';
@@ -37,8 +38,9 @@ const usage = `devloop init [--project NAME]
 devloop ui [--port PORT] [--foreground]
 devloop pause TICKET
 devloop budget TICKET --limit NAME=VALUE
-devloop doctor --project NAME
-devloop doctor TICKET [--project NAME] [--enable-bwrap]
+devloop doctor --project NAME [--linear-ticket TICKET]
+devloop doctor TICKET [--project NAME]
+devloop run --project NAME --task "Describe the work" [--provider codex|claude]
 devloop run TICKET [--project NAME] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
 devloop status [TICKET] [--project NAME]
 devloop usage|logs|resume|cancel TICKET [--project NAME]
@@ -89,7 +91,7 @@ function notifyLauncher(reply: LaunchReply) {
 async function main() {
   const {
     values: v,
-    positionals: [commandName, key, ...rest],
+    positionals: [commandName, target, ...rest],
   } = parseArgs({
     allowPositionals: true,
     options: {
@@ -114,13 +116,15 @@ async function main() {
       confirm: { type: 'boolean' },
       stage: { type: 'string' },
       'extend-minutes': { type: 'string' },
-      'enable-bwrap': { type: 'boolean' },
+      'linear-ticket': { type: 'string' },
+      task: { type: 'string' },
       'token-budget': { type: 'string' },
       foreground: { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   let cmd = commandName;
+  let key = target;
   if (v.help || !cmd) {
     console.log(usage);
     return;
@@ -169,8 +173,12 @@ async function main() {
     throw Error(
       'respond supports only --stage implement for explicitly requested edits',
     );
-  if (v['enable-bwrap'] && (cmd !== 'doctor' || !key))
-    throw Error('--enable-bwrap requires doctor TICKET');
+  const task = v.task?.trim();
+  if (v.task !== undefined && (cmd !== 'run' || key || !v.project || !task || task.length > 16000))
+    throw Error('--task requires run, --project, and a description of 1–16,000 characters');
+  if (task) key = 'TASK-' + BigInt('0x' + randomUUID().replaceAll('-', '')).toString();
+  if (v['linear-ticket'] && (cmd !== 'doctor' || key))
+    throw Error('--linear-ticket requires doctor --project');
   if (
     v.limit &&
     !(cmd === 'respond' && v.resume) &&
@@ -226,7 +234,8 @@ async function main() {
       resolveModels(cfg, p, {}),
       { ...cfg.limits, ...p.limits },
     );
-    const rows = await doctor(probe);
+    probe.qaAgent = !!(p.models?.qa?.provider || cfg.models.qa?.provider);
+    const rows = await doctor(probe, v['linear-ticket'] && ticketKey.parse(v['linear-ticket']));
     console.log(privateJSON(rows, 2));
     if (rows.some((r) => !r.ok)) process.exitCode = 2;
     return;
@@ -275,16 +284,7 @@ async function main() {
         await checkImplementationRunner(
           { ...r, id: randomUUID(), deadline: Date.now() + 30000 },
           signal,
-          v['enable-bwrap'],
         );
-        if (v['enable-bwrap']) {
-          writeFileSync(bwrapMarker(r), '', { mode: 0o600 });
-          console.log(
-            'Verified and enabled the Docker bubblewrap profile for ' +
-              name +
-              ' agents.',
-          );
-        }
         console.log('Implementation runner checks passed for ' + key);
       } finally {
         release();
@@ -412,12 +412,14 @@ async function main() {
         freeSlot = executionSlot(leases, cfg.concurrency);
       }
       if (cmd === 'run') {
+        if (!task && key.startsWith('TASK-')) throw Error('Use --task to start a local task.');
         const models = resolveModels(cfg, p, flags);
         r = newRun(root, name, key, p, models, {
           ...cfg.limits,
           ...p.limits,
           ...budgetOverrides,
         });
+        r.task = task;
         r.qaAgent = !v['scripted-qa'] && !!(
           Object.keys(flags.qa ?? {}).length || p.models?.qa?.provider || cfg.models.qa?.provider
         );
@@ -514,7 +516,7 @@ async function main() {
         if (r.stage === 'preflight') {
           if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
             throw Error('The configured GitHub repository changed. Delete and start a new run.');
-          r.p = { ...p, codex: r.p.codex, claude: r.p.claude };
+          r.p = p;
         }
         if (r.stage === 'ci' && r.ci && !r.ci.id) r.ci.allowRedispatch = true;
         if (

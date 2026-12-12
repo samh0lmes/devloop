@@ -137,89 +137,64 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
  const mounts=args.filter(a=>a.startsWith('type=bind,'));
  if(mounts.some(a=>a.includes('/primary')||a.includes('state.sqlite')))throw Error('Isolation violation');
  if(args.includes('GH_TOKEN')||args.includes('DEMO_LINEAR_TOKEN'))throw Error('Leaked host credential');
- if(cmd.includes('catalog')){console.log(JSON.stringify({catalog:[{model:'gpt-6.2-sol',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}]}));}
- else if(ex.endsWith('/.bin/codex') && cmd.includes('sandbox_mode=read-only')){process.exit(mounts.some(x=>x.endsWith('dst='+cwd+',readonly'))?0:1);}
- else if(cmd.includes('devloop-check')){process.exit(cp.spawnSync('/bin/sh',['-ec',cmd.at(-1)],{cwd,stdio:'inherit'}).status??1);}
- else if(cmd.includes('/opt/devloop/src/worker.ts')){
-   const req=JSON.parse(fs.readFileSync(0,'utf8')),isReview=req.role==='review';
-   fs.appendFileSync(root+'/calls',JSON.stringify({role:req.role,session:req.threadId,prompt:req.prompt,mounts})+'\\n');
-
-   const emit=o=>console.log(JSON.stringify(o));
-   const sessionDir=mounts.find(m=>m.includes(',dst=/codex')).split(',')[1].slice(4);
-   const session=isReview?'review-'+sessionDir.split('/').at(-1):'implementation';
-   if(isReview && req.threadId && req.threadId!==session)throw Error('Reviewer inherited an unrelated session');
-   emit({session});
-   const rollout=sessionDir+'/sessions/rollout.jsonl';
-   fs.mkdirSync(sessionDir+'/sessions',{recursive:true});
-   const n=fs.existsSync(rollout)?fs.readFileSync(rollout,'utf8').trim().split('\\n').length+1:1;
-   const usage={input_tokens:4,cached_input_tokens:3,output_tokens:2};
-   fs.appendFileSync(rollout,JSON.stringify({type:'token_usage_record',timestamp:new Date().toISOString(),payload:{thread_id:session,turn_id:'t'+n,response_id:'r'+n,model:req.model.model,usage}})+'\\n');
-   emit({usage:{input_tokens:4*n,cached_input_tokens:3*n,output_tokens:2*n}});
-   if(!isReview){
-     const val=fs.readFileSync(cwd+'/value','utf8');if(!req.threadId && val!=='0')throw Error('Started from existing work instead of main');
-     fs.writeFileSync(cwd+'/value',req.threadId?String(Number(val)+1):'2');
-     emit({result:{summary:'Updated value',decisions:[],limitations:[],browserScenarios:${JSON.stringify(browserScenarios)}}});
-   }else{
-     const fail=fs.readFileSync(cwd+'/value','utf8')==='2';
-     if(fail && !req.threadId) emit({result:{summary:'Need direction',humanQA:[],findings:[],humanInput:{kind:'product_decision',question:'Which threshold?',context:'There are two values',example:'Should a value of 2 pass?',recommendation:'Use 3, the minimum in the ticket.',reason:'The threshold determines correctness'}}});
-     else emit({result:{summary:'Reviewed diff',humanQA:[],browserScenarios:${JSON.stringify(browserScenarios)},findings:fail?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[]}});
-   }
- }else{
    const worker=${JSON.stringify(fileURLToPath(new URL('../src/browser-worker.ts', import.meta.url)))};
    const actual=cmd.map(arg=>arg==='/opt/devloop/src/browser-worker.ts'?worker:arg);
    process.exit(cp.spawnSync(ex,actual,{cwd,stdio:'inherit'}).status??1);
- }
  `,
   );
+  file('codex', header + `
+ const cwd=process.cwd();
+ if (args.includes('--version')) { console.log('codex fixture'); process.exit(); }
+ if (args[0]==='login') process.exit(0);
+ if (args[0]==='mcp') { console.log(JSON.stringify([{name:'linear',enabled:true}])); process.exit(); }
+ const prompt=fs.readFileSync(0,'utf8'), isTicket=prompt.startsWith('Read Linear ticket '),
+   isReview=!isTicket && args.includes('sandbox_mode=read-only');
+ const role=isTicket?'ticket':isReview?'review':'implementation';
+ const prior=args.includes('resume')?args[args.indexOf('resume')+1]:undefined;
+ const session=prior??require('crypto').randomUUID();
+ const emit=o=>console.log(JSON.stringify(o));
+ emit({type:'thread.started',thread_id:session});
+ const sessionDir=process.env.CODEX_HOME+'/sessions/2026/12/11';
+ fs.mkdirSync(sessionDir,{recursive:true});
+ const rollout=sessionDir+'/rollout-fixture-'+session+'.jsonl';
+ const n=fs.existsSync(rollout)?fs.readFileSync(rollout,'utf8').trim().split('\\n').length+1:1;
+ const usage={input_tokens:4,cached_input_tokens:3,output_tokens:2};
+ fs.appendFileSync(rollout,JSON.stringify({type:'token_usage_record',timestamp:new Date().toISOString(),payload:{thread_id:session,turn_id:'t'+n,response_id:'r'+n,model:'fixture',usage}})+'\\n');
+ let result;
+ if(isTicket) {
+   for (const tool of ['get_issue','list_comments'])
+     emit({type:'item.completed',item:{type:'mcp_tool_call',status:'completed',server:'linear',tool,
+       result:{structured_content:tool==='get_issue'?{id:'DEMO-1',url:'https://linear.app/example-workspace/issue/DEMO-1/change-value'}:[]}}});
+   result={identifier:'DEMO-1',teamId:null,title:'Change value',description:'Update file',
+     url:'https://linear.app/example-workspace/issue/DEMO-1/change-value',labels:[],comments:[],incomplete:null,
+     links:[{relation:'blocks',identifier:'DEMO-2',title:'Fixture dependency',description:'LINKED_BODY_ONLY',url:'local'}]};
+ } else {
+   fs.appendFileSync(root+'/calls',JSON.stringify({role,session:prior,issuedSession:session,prompt})+'\\n');
+   if(!isReview){
+     const val=fs.readFileSync(cwd+'/value','utf8');if(!prior && val!=='0')throw Error('Started from existing work instead of main');
+     fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
+     result={summary:'Updated value',decisions:[],limitations:[],humanInput:null,dependencies:[],browserScenarios:${JSON.stringify(browserScenarios)}};
+   }else{
+     const fail=fs.readFileSync(cwd+'/value','utf8')==='2';
+     const question={kind:'product_decision',question:'Which threshold?',context:'There are two values',example:'Should a value of 2 pass?',recommendation:'Use 3, the minimum in the ticket.',reason:'The threshold determines correctness'};
+     result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
+       findings:fail&&prior?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[]};
+   }
+ }
+ emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(result)}});
+ emit({type:'turn.completed',usage:{input_tokens:4*n,cached_input_tokens:3*n,output_tokens:2*n}});
+ `);
   const prev = process.env.PATH;
+  const previousCodex = process.env.CODEX_HOME;
   process.env.PATH = bin + ':' + prev;
-  for (const k of ['FIXTURE_GITHUB', p.linear.authEnv, 'DEMO_CODEX_KEY'])
-    process.env[k] = 'fixture-only';
+  process.env.CODEX_HOME = join(dir, 'codex');
+  process.env.FIXTURE_GITHUB = 'fixture-only';
   t.after(() => {
     process.env.PATH = prev;
-    for (const k of ['FIXTURE_GITHUB', p.linear.authEnv, 'DEMO_CODEX_KEY'])
-      delete process.env[k];
+    if (previousCodex === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodex;
+    delete process.env.FIXTURE_GITHUB;
   });
-  t.mock.method(
-    globalThis,
-    'fetch',
-    async (_: unknown, opts: { body: string }) => {
-      const { query } = JSON.parse(opts.body);
-      const page = { nodes: [], pageInfo: { hasNextPage: false } };
-      const issue = {
-        identifier: 'DEMO-1',
-        team: { id: p.linear.teamIds[0] },
-        title: 'Change value',
-        url: 'https://example.invalid/t/1',
-        description: 'Update file',
-        branchName: 'contributor/demo-1',
-        labels: page,
-        documents: page,
-        attachments: page,
-        comments: page,
-        relations: {
-          ...page,
-          nodes: [
-            {
-              type: 'blocks',
-              relatedIssue: {
-                identifier: 'DEMO-2',
-                title: 'Fixture dependency',
-                team: { id: p.linear.teamIds[0] },
-                description: 'LINKED_BODY_ONLY',
-                url: 'local',
-              },
-            },
-          ],
-        },
-        inverseRelations: page,
-      };
-      assert.match(query, /organization/);
-      return Response.json({
-        data: { organization: { id: p.linear.workspaceId }, issue },
-      });
-    },
-  );
   const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, {}), {
       ...cfg.limits,
       infraRetries: 4,
@@ -258,7 +233,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
     assert.equal(db.completedReviews(r).at(-1)?.head, r.head);
   }
   assert.equal(r.rounds, 3);
-  assert.equal(r.tokens, 42);
+  assert.equal(r.tokens, 48);
   assert.equal(r.pr, 'https://example.invalid/pr/1');
   assert.equal(readFileSync(join(dir, 'publications'), 'utf8'), '1');
   assert.equal(g(['rev-parse', 'contributor/demo-1']), original);
@@ -269,7 +244,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
     .map((l) => JSON.parse(l));
   const [clarification] = calls.splice(2, 1);
   assert.equal(clarification.role, 'review');
-  assert.equal(clarification.session, 'review-review-2');
+  assert.equal(clarification.session, calls[1].issuedSession);
   assert.match(clarification.prompt, /Three is the threshold/);
   assert.doesNotMatch(clarification.prompt, /Update file/);
   assert.match(calls[2].prompt, /Three is the threshold/);
@@ -306,8 +281,8 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   assert.match(calls[3].prompt, /previous findings/);
   assert.match(calls[3].prompt, /\n-2\n[\s\S]*\n\+3/);
   assert.doesNotMatch(calls[3].prompt, /\n-0\n/);
-  assert.equal(calls[2].session, 'implementation');
-  assert.notDeepEqual(calls[1].mounts, calls[3].mounts);
+  assert.equal(calls[2].session, calls[0].issuedSession);
+  assert.notEqual(calls[1].issuedSession, calls[3].issuedSession);
   assert.equal(r.approval, r.verified);
 }
 

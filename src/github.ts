@@ -3,15 +3,14 @@ import { Human } from './contract.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
-import { protectSecret, redact } from './redact.ts';
+import { redact } from './redact.ts';
 import {
   clean,
   git,
   remoteArgs,
   ghEnv,
   work,
-  origin,
-  savedGithubSession,
+  checkRepo,
 } from './git.ts';
 export async function gh(
   r: Run,
@@ -25,24 +24,6 @@ export async function gh(
   );
 }
 export async function identity(r: Run, s: AbortSignal) {
-  if (!r.p.github.tokenEnv) {
-    const selected = await command(
-      'gh',
-      [
-        'auth',
-        'token',
-        '--hostname',
-        'github.com',
-        '--user',
-        r.p.github.account,
-      ],
-      { env: ghEnv(r), signal: s },
-    );
-    if (selected.code === 0 && selected.out.trim()) {
-      savedGithubSession.set(r, selected.out.trim());
-      protectSecret(selected.out.trim());
-    }
-  }
   const who = await gh(r, ['api', 'user', '--jq', '.login'], s);
   if (who.toLowerCase() !== r.p.github.account.toLowerCase())
     throw new Human('GitHub account mismatch: ' + who);
@@ -59,7 +40,7 @@ export function body(r: Run) {
     );
   return [
     '<!-- devloop-run:' + r.id + ' -->',
-    r.ticket!.url,
+    r.ticket!.url || ('Local task: ' + r.ticket!.description),
     '## Implementation',
     r.summary!.summary,
     '## Architectural decisions',
@@ -162,7 +143,7 @@ export async function publish(r: Run, s: AbortSignal) {
     throw new Human('Previously published PR cannot be found');
   const ref = 'refs/heads/' + r.branch;
   const refs = await git(
-    [...remoteArgs, 'ls-remote', origin(r), 'refs/heads/' + r.p.base, ref],
+    [...remoteArgs, 'ls-remote', await checkRepo(r, s), 'refs/heads/' + r.p.base, ref],
     s,
     undefined,
     ghEnv(r),
@@ -186,7 +167,7 @@ export async function publish(r: Run, s: AbortSignal) {
     )
       throw new Human('Run branch or draft changed outside Devloop');
     await git(
-      [...remoteArgs, 'push', origin(r), r.head + ':' + ref],
+      [...remoteArgs, 'push', await checkRepo(r, s), r.head + ':' + ref],
       s,
       work(r),
       ghEnv(r),

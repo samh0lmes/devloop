@@ -24,6 +24,7 @@ import {
 import { Store, type Run } from './state.ts';
 import { controlVersion, show } from './status.ts';
 import { privateJSON, protectProject } from './redact.ts';
+import { installed } from './doctor.ts';
 
 const exec = promisify(execFile);
 const files = new Map([
@@ -34,7 +35,8 @@ const files = new Map([
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
   action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget']),
-  ticket: ticketKey,
+  ticket: ticketKey.optional(),
+  task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
   version: z
     .string()
@@ -150,7 +152,7 @@ export function dashboardServer(root: string) {
           models: resolveModels(cfg, p, {}),
           qaAgent: !!(p.models?.qa?.provider || cfg.models.qa?.provider),
           customRemediation: !!(p.models?.remediation || cfg.models.remediation),
-          providers: [p.codex && 'codex', p.claude && 'claude'].filter(Boolean),
+          providers: installed(),
           limits: { ...cfg.limits, ...p.limits },
         }));
         const runs = projects
@@ -214,8 +216,10 @@ export function dashboardServer(root: string) {
           error: 'Use the local dashboard to change a run',
         });
       const b = await readBody(req),
-        cfg = config(),
-        [name] = selectProject(cfg, b.ticket, b.project);
+        cfg = config();
+      if (b.task ? b.action !== 'run' || !!b.ticket : !b.ticket)
+        throw Error('Provide a ticket identifier or a description for a new task.');
+      const [name] = selectProject(cfg, b.ticket ?? 'TASK-1', b.project);
       let command: string = b.action;
       const args = ['--project', name];
       if (b.action === 'run') {
@@ -230,7 +234,7 @@ export function dashboardServer(root: string) {
         }
         if (b.scriptedQA) args.push('--scripted-qa');
       } else {
-        const r = readStore(root, name, (db) => db.load(b.ticket));
+        const r = readStore(root, name, (db) => db.load(b.ticket!));
         if (!r || b.version !== controlVersion(r))
           throw Error('Run changed. Refresh and try again.');
         args.push('--if-version', b.version);
@@ -251,7 +255,8 @@ export function dashboardServer(root: string) {
       const flags = Object.entries(b.limits ?? {}).map(([k, v]) => k + '=' + v);
       runLimits(flags);
       for (const value of flags) args.push('--limit', value);
-      args.push('--', b.ticket);
+      if (b.task) args.push('--task=' + b.task);
+      else args.push('--', b.ticket!);
       if (b.action === 'respond') args.push(b.response!);
       let stdout: string;
       try {
