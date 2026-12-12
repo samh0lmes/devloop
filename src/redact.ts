@@ -16,8 +16,11 @@ export function protectProject(p: Project) {
     p.claude?.apiKeyEnv,
   ];
   for (const ref of refs) if (ref) protectSecret(process.env[ref]);
-  for (const [name, ref] of Object.entries(p.checkEnv)) {
-    if (/URL|URI|PASS|TOKEN|KEY|SECRET/i.test(name)) protectSecret(process.env[ref]);
+  const isolated = p.browser?.isolated;
+  for (const env of [p.checkEnv, isolated?.env, ...(isolated?.services.map((service) => service.env) ?? [])]) {
+    for (const [name, ref] of Object.entries(env ?? {})) {
+      if (/URL|URI|PASS|TOKEN|KEY|SECRET/i.test(name)) protectSecret(process.env[ref]);
+    }
   }
 }
 

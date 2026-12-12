@@ -5,6 +5,19 @@ export const safeName = z.string().regex(/^[a-z][a-z0-9_-]{0,60}$/);
 const envKey = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
 const path = z.string().refine(isAbsolute, 'expected absolute path');
 const argv = z.array(z.string()).min(1);
+const dockerImage = z.string().regex(/^[\w][\w./:@-]*$/);
+const isolatedBrowser = z.strictObject({
+  services: z.array(z.strictObject({
+    image: dockerImage,
+    port: z.int().min(1).max(65535),
+    env: z.record(envKey, envKey).optional(),
+  })).min(1).max(8).refine(
+    (services) => new Set(services.map((service) => service.port)).size === services.length,
+    'browser services must use different loopback ports',
+  ),
+  env: z.record(envKey, envKey).optional(),
+  prepare: z.array(argv).optional(),
+});
 const prefix = z.string().regex(/^[A-Z][A-Z0-9]*$/);
 export const ticketKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/);
 export const effort = z.enum([
@@ -98,7 +111,7 @@ export const projectSchema = z.strictObject({
   repoPath: path,
   base: z.string().regex(/^[a-zA-Z0-9][\w./-]*$/),
   instructions: z.string(),
-  image: z.string().regex(/^[\w][\w./:@-]*$/),
+  image: dockerImage,
   codex: z.union([
     z.strictObject({ apiKeyEnv: envKey }),
     z.strictObject({ authFile: path }),
@@ -121,6 +134,7 @@ export const projectSchema = z.strictObject({
       readyUrl: z.string().url().optional(),
       start: z.array(argv),
       flows: z.array(argv),
+      isolated: isolatedBrowser.optional(),
     })
     .optional(),
   models: modelOverrides.optional(),

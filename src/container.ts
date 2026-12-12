@@ -47,14 +47,18 @@ export async function prepareNetwork(r: Run, signal: AbortSignal) {
 export async function sweepId(id: string) {
   if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id))
     throw Error('Invalid container owner');
+  const prefix = 'devloop-' + id;
+  const ownedName = new RegExp('^' + prefix + '(-browser-[0-7])?$');
   const ls = success(
     await command(
       'docker',
       [
         'ps',
-        '-aq',
+        '-a',
+        '--format',
+        '{{.Names}}',
         '--filter',
-        'name=^/devloop-' + id + '$',
+        'name=^/' + prefix + '(-browser-[0-7])?$',
         '--filter',
         'label=devloop.run=' + id,
       ],
@@ -62,13 +66,23 @@ export async function sweepId(id: string) {
     ),
     'docker ps',
   );
-  if (ls)
-    success(
-      await command('docker', ['rm', '-f', ls], { env: hostEnv(), ms: 15000 }),
-      'docker rm',
-    );
+  const names = ls.split('\n').filter((name) => ownedName.test(name));
+  // Release namespace consumers before removing the first browser service.
+  names.sort((a, b) => a === b ? 0 : a === prefix ? -1 : b === prefix ? 1 : b.localeCompare(a));
+  for (const name of names) {
+    const removed = await command('docker', ['rm', '-fv', name], { env: hostEnv(), ms: 15000 });
+    if (removed.code && !removed.err.includes('No such container')) success(removed, 'docker rm');
+  }
 }
 export const sweep = (r: Run) => sweepId(r.id);
+
+function serviceEnvironment(env: NodeJS.ProcessEnv, refs: Record<string, string>) {
+  return Object.entries(refs).flatMap(([name, ref]) => {
+    if (!process.env[ref]) throw new Infrastructure('Missing test environment reference ' + ref);
+    env[name] = process.env[ref];
+    return ['--env', name];
+  });
+}
 
 export async function container(
   r: Run,
@@ -79,6 +93,7 @@ export async function container(
   onLine?: (line: string) => void,
   tryBwrap = false,
   selection?: { model: Model; home: string },
+  browser?: { network: string; env: Record<string, string> },
 ) {
   const claude = !!selection && agentProvider(selection.model) === 'claude';
   const env = hostEnv();
@@ -142,7 +157,7 @@ export async function container(
       true,
     );
   }
-  args.push('--network', networkName(r));
+  args.push('--network', browser?.network ?? networkName(r));
   if (role !== 'catalog') {
     mount(realpathSync(work(r)), work(r), role === 'review' || role === 'qa');
     mount(realpathSync(bare(r)), bare(r), true);
@@ -161,12 +176,7 @@ export async function container(
         argv[1],
         true,
       );
-    for (const [name, ref] of Object.entries(r.p.checkEnv)) {
-      if (!process.env[ref])
-        throw new Infrastructure('Missing test environment reference ' + ref);
-      env[name] = process.env[ref];
-      args.push('--env', name);
-    }
+    args.push(...serviceEnvironment(env, browser?.env ?? r.p.checkEnv));
     if (r.decisions?.length) {
       const path = join(r.dir, 'human-decisions.json');
       writeFileSync(path, JSON.stringify(r.decisions), { mode: 0o600 });
@@ -238,11 +248,39 @@ export async function container(
     return result;
   } finally {
     try {
-      await sweep(r);
+      if (!browser) await sweep(r);
     } catch (e) {
       throw new Infrastructure(
         'Docker cleanup unavailable: ' + (e as Error).message,
       );
     }
+  }
+}
+
+export async function browserContainer(
+  r: Run, args: string[], signal: AbortSignal,
+) {
+  const isolated = r.p.browser?.isolated;
+  if (!isolated) return container(r, 'command', args, signal);
+  const prefix = containerName(r) + '-browser-';
+  const network = 'container:' + prefix + '0';
+  try {
+    for (const [index, service] of isolated.services.entries()) {
+      const env = hostEnv();
+      const flags = serviceEnvironment(env, service.env ?? {});
+      const result = await command('docker', [
+        'run', '-d', '--rm', '--pull=never', '--name', prefix + index,
+        '--label', 'devloop.run=' + r.id, '--network', index === 0 ? 'none' : network,
+        ...flags, service.image,
+      ], { env, signal, ms: 15000 });
+      if (result.code) throw new Infrastructure(
+        'Browser service ' + service.image + ' failed to start: ' + result.err.trim().slice(-1000),
+      );
+    }
+    return await container(r, 'command', args, signal, undefined, undefined, false, undefined, {
+      network, env: isolated.env ?? {},
+    });
+  } finally {
+    await sweep(r);
   }
 }

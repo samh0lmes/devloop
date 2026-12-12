@@ -1,15 +1,36 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { connect } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { BrowserScenario } from './contract.ts';
 
 // Startup and browser processes share one container and one network namespace.
 const cfg = JSON.parse(process.argv[2]) as {
   start: string[][];
+  prepare?: string[][];
+  servicePorts?: number[];
   flows: string[][];
   readyUrl?: string;
   scenarios?: BrowserScenario[];
 };
+async function waitForService(port: number) {
+  const until = Date.now() + 90000;
+  do {
+    const ready = await new Promise<boolean>((resolve) => {
+      const socket = connect({ host: '127.0.0.1', port });
+      socket.setTimeout(1000, () => socket.destroy());
+      socket.once('error', () => socket.destroy());
+      socket.once('close', () => resolve(false));
+      socket.once('connect', () => {
+        resolve(true);
+        socket.destroy();
+      });
+    });
+    if (ready) return;
+    await wait(250);
+  } while (Date.now() < until);
+  throw Error('Browser service did not come up on loopback port ' + port);
+}
 async function run() {
   let url: URL | undefined;
   if (cfg.start.length) {
@@ -25,8 +46,14 @@ async function run() {
     ...process.env,
     DEVLOOP_QA_SCENARIOS: JSON.stringify(cfg.scenarios ?? []),
   };
+  await Promise.all((cfg.servicePorts ?? []).map(waitForService));
+  for (const [bin, ...args] of cfg.prepare ?? []) {
+    const child = spawn(bin, args, { stdio: ['inherit', process.stderr, 'inherit'], env });
+    const [code, signal] = await once(child, 'close');
+    if (code !== 0) throw Error('Browser setup command ' + bin + ' failed (' + (signal ?? 'exit ' + code) + ')');
+  }
   const servers = cfg.start.map(([bin, ...args]) =>
-    spawn(bin, args, { stdio: ['inherit', process.stderr, 'inherit'] }),
+    spawn(bin, args, { stdio: ['inherit', process.stderr, 'inherit'], env }),
   );
   const serverExit = servers.map((child, index) =>
     once(child, 'close').then(([code, signal]) => {

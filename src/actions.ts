@@ -5,7 +5,7 @@ import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
 import { review, implementation, qaAssessment, Human, Infrastructure, type WorkerRole } from './contract.ts';
 import { agentProvider, validateModels, type Model } from './config.ts';
 import { Store, type Run, type Check } from './state.ts';
-import { container, sweep, prepareNetwork } from './container.ts';
+import { browserContainer, container, sweep, prepareNetwork } from './container.ts';
 import { withLease } from './leases.ts';
 import { verifyExclusively } from './verification.ts';
 import { fetchTicket } from './linear.ts';
@@ -268,6 +268,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       r.p.browser && browserApplies(r, changed) ? r.p.browser : undefined;
     const bins = [
       ...r.p.checks.map((c) => c.argv),
+      ...(browser?.isolated?.prepare ?? []),
       ...(browser?.start ?? []),
       ...(browser?.flows ?? []),
     ]
@@ -512,16 +513,18 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         const flows = browser.flows.map((cmd) =>
           cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
         );
-        const qa = await container(
-          r,
-          'command',
-          [
-            'node',
-            '/opt/devloop/src/browser-worker.ts',
-            JSON.stringify({ ...browser, flows, scenarios: plan }),
-          ],
-          s,
-        );
+        const qa = await browserContainer(r, [
+          'node',
+          '/opt/devloop/src/browser-worker.ts',
+          JSON.stringify({
+            start: browser.start,
+            readyUrl: browser.readyUrl,
+            prepare: browser.isolated?.prepare,
+            servicePorts: browser.isolated?.services.map(({ port }) => port),
+            flows,
+            scenarios: plan,
+          }),
+        ], s);
         await clean(r, s);
         r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact);
         const failures = r.browserEvidence.scenarios.filter(
