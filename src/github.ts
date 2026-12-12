@@ -1,3 +1,4 @@
+import { deferredChecks } from './decisions.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Human } from './contract.ts';
 import type { Run, Store } from './state.ts';
@@ -34,6 +35,7 @@ export function body(r: Run) {
   const human = [...r.review!.humanQA];
   const evidence = browserQA(r);
   const passed = browserQAPassed(r);
+  const deferred = deferredChecks(r);
   if (evidence && !passed)
     human.push(
       'Exercise the acceptance criteria in the running app and attach sanitized screenshots.',
@@ -52,6 +54,11 @@ export function body(r: Run) {
     ...(r.ci?.head === r.head && r.ci?.url
       ? ['GitHub Actions: ' + r.ci.conclusion + ' · ' + r.ci.url]
       : []),
+    ...(deferred.length ? [
+      '## Deferred verification',
+      list(deferred.map(({ description, checks }) => 'Blocked — ' + description +
+        (checks.length ? ' Checks: ' + checks.join(', ') + '.' : ''))),
+    ] : []),
     '## Browser QA',
     evidence
       ? passed
@@ -71,6 +78,8 @@ export function body(r: Run) {
     '## Known limitations',
     list([
       ...r.summary!.limitations,
+      ...(r.dependencies ?? []).filter(({ scope }) => scope !== 'verification')
+        .map(({ description }) => 'Dependency — ' + description),
       ...r.review!.findings.map((f) => f.file + ' — ' + f.explanation),
     ]),
     ...(human.length

@@ -4,6 +4,7 @@ import {
   type BrowserScenario,
 } from './contract.ts';
 import type { BrowserEvidence, Run } from './state.ts';
+import { deferredChecks } from './decisions.ts';
 
 const prefix = 'DEVLOOP_QA ';
 
@@ -19,6 +20,7 @@ export function assessBrowserEvidence(
   plan: BrowserScenario[],
   stdout: string,
   redact: (value: string) => string = (value) => value,
+  deferred: ReadonlyMap<string, string> = new Map(),
 ): BrowserEvidence {
   const issues: string[] = [];
   const required = new Set(plan.map((scenario) => scenario.id));
@@ -38,6 +40,7 @@ export function assessBrowserEvidence(
       malformed = true;
       continue;
     }
+    if (deferred.has(observation.id)) continue;
     if (!required.has(observation.id)) {
       unexpected = true;
       continue;
@@ -54,6 +57,8 @@ export function assessBrowserEvidence(
     head,
     issues,
     scenarios: plan.map((scenario) => {
+      const blocked = deferred.get(scenario.id);
+      if (blocked) return { ...scenario, status: 'blocked', observed: redact(blocked) };
       const report = reports.get(scenario.id);
       if (!report || (duplicates.has(scenario.id) && report.status !== 'failed'))
         return { ...scenario, status: 'unverified' };
@@ -62,11 +67,25 @@ export function assessBrowserEvidence(
   };
 }
 
+export function deferredBrowserScenarios(r: Run) {
+  return new Map(deferredChecks(r).flatMap((entry) =>
+    entry.checks.map((id) => [id, 'Deferred: ' + entry.description] as const)));
+}
+
 export function browserQA(r: Run) {
   const plan = r.review?.browserScenarios ?? [];
   if (!r.head || !(r.browserNeeded || plan.length)) return;
-  if (r.browserEvidence?.head === r.head) return r.browserEvidence;
-  return assessBrowserEvidence(r.head, plan, '');
+  const deferred = deferredBrowserScenarios(r);
+  if (r.browserEvidence?.head === r.head) {
+    return {
+      ...r.browserEvidence,
+      scenarios: r.browserEvidence.scenarios.map((scenario) => {
+        const reason = deferred.get(scenario.id);
+        return reason ? { ...scenario, status: 'blocked', observed: reason } : scenario;
+      }),
+    };
+  }
+  return assessBrowserEvidence(r.head, plan, '', undefined, deferred);
 }
 
 export function browserQAPassed(r: Run) {

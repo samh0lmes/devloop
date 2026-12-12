@@ -6,8 +6,18 @@ export const humanQuestion = z.strictObject({
   example: z.string().trim().min(1),
   reason: z.string().trim().min(1),
   recommendation: z.string().trim().min(1),
+  decisionKey: z.string().trim().min(1).nullish(),
+  newEvidence: z.string().trim().min(1).nullish(),
 });
 export type HumanQuestion = z.infer<typeof humanQuestion>;
+export const dependency = z.strictObject({
+  key: z.string().trim().min(1),
+  scope: z.enum(['verification', 'implementation', 'out-of-scope']),
+  description: z.string().trim().min(1),
+  checks: z.array(z.string().trim().min(1)),
+  blocksProgress: z.boolean(),
+});
+export type Dependency = z.infer<typeof dependency>;
 const browserScenarioId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const browserScenarios = z.array(
   z.strictObject({
@@ -34,6 +44,7 @@ export const review = z.strictObject({
       line: z.int().positive().nullable(),
       explanation: z.string().min(1),
       remediation: z.string().min(1),
+      prerequisite: dependency.nullish(),
     }),
   ),
   humanQA: z.array(z.string()),
@@ -44,7 +55,7 @@ export const implementation = z.strictObject({
   humanInput: humanQuestion.nullable().optional(),
   decisions: z.array(z.string()),
   limitations: z.array(z.string()),
-  dependencies: z.array(z.string()).optional(),
+  dependencies: z.array(z.union([dependency, z.string()])).optional(),
   browserScenarios: browserScenarios.optional(),
 });
 export type Review = z.infer<typeof review>;
@@ -61,5 +72,6 @@ export function resultContract(role: WorkerRole) {
 export class Human extends Error {}
 export class Unresolved extends Human {}
 export class Infrastructure extends Error {}
+export class OrchestrationError extends Human {}
 export const emit = (v: unknown) =>
   process.stdout.write(JSON.stringify(v) + '\n');
