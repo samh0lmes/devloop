@@ -162,7 +162,12 @@ export async function runAgent(r: AgentRequest) {
     let output: unknown;
     let done = false;
     let failed = false;
-    const calls = new Map<string, unknown>();
+    const calls = new Map<string, unknown[]>();
+    function saveToolResult(name: string, result: unknown) {
+      const results = calls.get(name) ?? [];
+      results.push(result);
+      calls.set(name, results);
+    }
     const claudeCalls = new Map<string, string>();
     function saveId(id: unknown) {
       session = sessionId.parse(id);
@@ -185,7 +190,7 @@ export async function runAgent(r: AgentRequest) {
             if (item?.type === 'agent_message') output = item.text;
             if (item?.type === 'mcp_tool_call' && item.server === r.linearMcp &&
               item.status === 'completed' && !item.error)
-              calls.set(item.tool, item.result?.structured_content ?? item.result?.content);
+              saveToolResult(item.tool, item.result?.structured_content ?? item.result?.content);
           }
           if (e.type === 'turn.completed') {
             r.usage?.(usage.parse(e.usage));
@@ -211,7 +216,7 @@ export async function runAgent(r: AgentRequest) {
             for (const part of e.message?.content ?? []) {
               const name = claudeCalls.get(part.tool_use_id);
               if (part.type === 'tool_result' && !part.is_error && name?.startsWith(prefix))
-                calls.set(name.slice(prefix.length), part.content);
+                saveToolResult(name.slice(prefix.length), part.content);
             }
           }
           if (e.type === 'result') {
