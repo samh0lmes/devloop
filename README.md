@@ -88,9 +88,23 @@ An enabled server is only a configured capability. The ticket probe requires suc
 
 Ticket intake uses one structured agent invocation to retrieve requirements, comments, and linked context through the existing CLI OAuth connection. Devloop has no separate Linear API client or OAuth token store. Before this change, its direct Linear API usage was read-only ticket intake. Branch checks, duplicate PR detection, CI, and handoff remain deterministic Git and GitHub CLI operations. Devloop currently makes no Linear ticket updates.
 
-### Upgrading an existing installation
+## Update Devloop
 
-Stop previous workers and keep the same `DEVLOOP_HOME`, project names, and data directories. Old provider credential fields and `linear.authEnv` are accepted in version 1 config but unused. Remove them after setting up CLI sign-in and MCP. Existing run records, worktrees, response counts, and old transcripts stay in place. When an old container session cannot be continued by the native CLI, Devloop starts a new session with the stored ticket context, decisions, and existing worktree. Native sessions continue by exact ID. `init` refuses to overwrite an existing profile.
+Let active runs finish or pause them in the dashboard. From the checkout you installed, pull the latest changes and refresh dependencies.
+
+```sh
+cd ~/devloop
+git pull --ff-only
+npm ci
+```
+
+Restart the dashboard to load the updated server. If it runs in a terminal, stop it with Ctrl+C. If it runs in the background, use `lsof -nP -iTCP:4317 -sTCP:LISTEN` to find the listener, confirm its PID belongs to Devloop with `ps -p PID -o command=`, and stop it with `kill PID`. Substitute your dashboard port if you changed it. Then run `devloop ui` and open the address it prints.
+
+If you installed from a ZIP, follow [Local setup](#local-setup) to clone the repository into a new directory and link the CLI from that checkout. Keep the same `DEVLOOP_HOME` (default `~/.devloop`) and project names to carry over your settings and run history. The Git checkout can then receive future updates with `git pull --ff-only`.
+
+### Upgrading from the container-based agents
+
+Old provider credential fields and `linear.authEnv` are accepted in version 1 config but unused. Remove them after setting up CLI sign-in and MCP. Existing run records, worktrees, response counts, and old transcripts stay in place. When an old container session cannot be continued by the native CLI, Devloop starts a new session with the stored ticket context, decisions, and existing worktree. Native sessions continue by exact ID. `init` refuses to overwrite an existing profile.
 
 Keep Devloop config, SQLite databases, logs, worktrees, and artifacts in the owner-only `DEVLOOP_HOME` outside Git. Native transcripts stay in the provider’s local session store under its retention rules. Deleting a Devloop run does not delete provider-owned transcripts.
 
