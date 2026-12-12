@@ -6,16 +6,7 @@
   },
   "models": {
     "implementation": {
-      "model": "sol",
-      "effort": "medium"
-    },
-    "review": {
-      "model": "sol",
-      "effort": "medium"
-    },
-    "qa": {
-      "model": "sol",
-      "effort": "medium"
+      "provider": "codex"
     }
   },
   "limits": {
@@ -32,14 +23,11 @@
   "projects": {
     "demo": {
       "linear": {
-        "workspaceId": "example-workspace-id",
-        "teamIds": [
-          "example-team-id"
-        ],
+        "workspace": "example-workspace",
         "prefixes": [
           "DEMO"
         ],
-        "authEnv": "DEMO_LINEAR_TOKEN"
+        "mcp": "linear"
       },
       "github": {
         "repo": "example-org/example-app",
@@ -49,9 +37,6 @@
       "base": "main",
       "instructions": "Follow repository AGENTS.md and existing conventions. Keep changes scoped to the ticket.",
       "image": "devloop-runner:local",
-      "codex": {
-        "apiKeyEnv": "DEMO_CODEX_KEY"
-      },
       "setup": [],
       "teardown": [],
       "checks": [

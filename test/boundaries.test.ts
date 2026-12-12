@@ -1,30 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchTicket } from '../src/linear.ts';
+import { checkedTicket } from '../src/linear.ts';
 import { example, configSchema } from '../src/config.ts';
 import { review, humanQuestion } from '../src/contract.ts';
 import { command } from '../src/proc.ts';
 
-test('Linear rejects a matching ticket key from a different workspace before consuming its context', async (t) => {
+test('Linear requires successful tool calls and verifies workspace identity', () => {
   const p = configSchema.parse(example).projects.demo;
-  p.linear.authEnv = 'DEVLOOP_TEST_WRONG_WORKSPACE';
-  process.env[p.linear.authEnv] = 'fixture';
-  t.after(() => {
-    delete process.env[p.linear.authEnv];
-  });
-  const transport = t.mock.method(globalThis, 'fetch', async () =>
-    Response.json({
-      data: {
-        organization: { id: 'wrong-workspace' },
-        issue: { identifier: 'DEMO-1', team: { id: p.linear.teamIds[0] } },
-      },
-    }),
-  );
-  await assert.rejects(
-    () => fetchTicket(p, 'DEMO-1', new AbortController().signal),
-    /workspace/,
-  );
-  assert.equal(transport.mock.callCount(), 1);
+  const issue = { identifier: 'DEMO-1', title: 'Synthetic task', description: '', teamId: null,
+    url: 'https://linear.app/other-workspace/issue/DEMO-1/synthetic-task',
+    comments: [], labels: [], links: [], incomplete: null };
+  const calls = new Map<string, unknown>([['get_issue', issue], ['list_comments', []]]);
+  assert.throws(() => checkedTicket(p, 'DEMO-1', issue, new Map([['get_issue', issue]])), /issue and comments/);
+  assert.throws(() => checkedTicket(p, 'DEMO-1', issue, calls), /workspace/);
+  const correct = { ...issue, url: issue.url.replace('other-workspace', 'example-workspace') };
+  assert.throws(() => checkedTicket(p, 'DEMO-1', correct, calls), /workspace/);
+  calls.set('get_issue', { id: 'DEMO-1', url: correct.url });
+  assert.equal(checkedTicket(p, 'DEMO-1', correct, calls).identifier, 'DEMO-1');
 });
 test('malformed or incomplete review cannot accidentally approve a revision', () => {
   assert.equal(review.safeParse({ summary: 'Looks good.' }).success, false);

@@ -1,15 +1,12 @@
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Infrastructure } from './contract.ts';
 import { command, success } from './proc.ts';
 import { work, bare, hostEnv } from './git.ts';
 import type { Run } from './state.ts';
-import { agentProvider, type Model } from './config.ts';
 
 export const containerName = (r: Run) => 'devloop-' + r.id;
-export const bwrapMarker = (r: Run) =>
-  join(r.dir, '..', '..', 'codex-bwrap.enabled');
 export const networkName = (r: Run) => r.p.network ?? 'devloop-' + r.project;
 export async function prepareNetwork(r: Run, signal: AbortSignal) {
   const args = [
@@ -67,7 +64,7 @@ export async function sweepId(id: string) {
     'docker ps',
   );
   const names = ls.split('\n').filter((name) => ownedName.test(name));
-  // Release namespace consumers before removing the first browser service.
+  // Remove browser services that share the namespace before its owner.
   names.sort((a, b) => a === b ? 0 : a === prefix ? -1 : b === prefix ? 1 : b.localeCompare(a));
   for (const name of names) {
     const removed = await command('docker', ['rm', '-fv', name], { env: hostEnv(), ms: 15000 });
@@ -86,16 +83,11 @@ function serviceEnvironment(env: NodeJS.ProcessEnv, refs: Record<string, string>
 
 export async function container(
   r: Run,
-  role: 'catalog' | 'implementation' | 'review' | 'qa' | 'command',
+  role: 'implementation' | 'review' | 'command',
   argv: string[],
   s: AbortSignal,
-  input?: string,
-  onLine?: (line: string) => void,
-  tryBwrap = false,
-  selection?: { model: Model; home: string },
   browser?: { network: string; env: Record<string, string> },
 ) {
-  const claude = !!selection && agentProvider(selection.model) === 'claude';
   const env = hostEnv();
   const uid = process.getuid!(),
     gid = process.getgid!();
@@ -130,40 +122,11 @@ export async function container(
       'type=bind,src=' + src + ',dst=' + dst + (ro ? ',readonly' : ''),
     );
   }
-  if (
-    !claude && (role === 'implementation' || role === 'review' || role === 'qa') &&
-    (tryBwrap || existsSync(bwrapMarker(r)))
-  ) {
-    const profile = fileURLToPath(
-      new URL('../runtime/codex-bwrap.json', import.meta.url),
-    );
-    args.push('--security-opt', 'seccomp=' + profile);
-  }
-  if (
-    argv.includes('/opt/devloop/src/worker.ts') ||
-    argv.includes('/opt/devloop/src/claude-worker.ts')
-  ) {
-    // The host controller and worker wire protocol must upgrade together.
-    mount(
-      fileURLToPath(new URL(claude ? './claude-worker.ts' : './worker.ts', import.meta.url)),
-      claude ? '/opt/devloop/src/claude-worker.ts' : '/opt/devloop/src/worker.ts',
-      true,
-    );
-    if (role !== 'catalog')
-      mount(join(r.dir, 'ticket-context'), '/devloop-context', true);
-    mount(
-      fileURLToPath(new URL('./contract.ts', import.meta.url)),
-      '/opt/devloop/src/contract.ts',
-      true,
-    );
-  }
   args.push('--network', browser?.network ?? networkName(r));
-  if (role !== 'catalog') {
-    mount(realpathSync(work(r)), work(r), role === 'review' || role === 'qa');
-    mount(realpathSync(bare(r)), bare(r), true);
-    mount(realpathSync(join(work(r), '.git')), join(work(r), '.git'), true);
-    args.push('-w', work(r));
-  }
+  mount(realpathSync(work(r)), work(r), role === 'review');
+  mount(realpathSync(bare(r)), bare(r), true);
+  mount(realpathSync(join(work(r), '.git')), join(work(r), '.git'), true);
+  args.push('-w', work(r));
   if (role === 'command') {
     args.push('--env', 'DEVLOOP_RUN_ID=' + r.id);
     const artifacts = join(r.dir, 'artifacts');
@@ -183,48 +146,6 @@ export async function container(
       mount(path, '/devloop-decisions.json', true);
       args.push('--env', 'DEVLOOP_DECISIONS_FILE=/devloop-decisions.json');
     }
-  } else if (claude) {
-    const ref = r.p.claude?.apiKeyEnv;
-    if (!ref || !process.env[ref])
-      throw new Infrastructure('Missing Claude Code API key reference' + (ref ? ' ' + ref : ''));
-    const home = join(r.dir, 'claude-sessions', selection!.home);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    mount(home, '/devloop-claude', false);
-    env.ANTHROPIC_API_KEY = process.env[ref];
-    args.push('--env', 'ANTHROPIC_API_KEY', '--env', 'CLAUDE_CONFIG_DIR=/devloop-claude');
-  } else {
-    if (!r.p.codex) throw new Infrastructure('Missing Codex credential configuration');
-    const dir = join(
-      r.dir,
-      'sessions',
-      selection?.home ?? (role === 'review' ? 'review-' + (r.reviewThread?.turn ?? r.turns) : role),
-    );
-    if (role === 'catalog') {
-      args.push('--tmpfs', '/codex:rw,mode=0700,uid=' + uid + ',gid=' + gid);
-    } else {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      if ('authFile' in r.p.codex) {
-        // Docker Desktop cannot create a nested file mount in a macOS-backed Codex home.
-        args.push('--tmpfs', '/codex:rw,mode=0700,uid=' + uid + ',gid=' + gid);
-        const sessions = join(dir, 'sessions');
-        mkdirSync(sessions, { recursive: true, mode: 0o700 });
-        mount(dir, '/devloop-state', false);
-        mount(sessions, '/codex/sessions', false);
-        args.push('--env', 'CODEX_SQLITE_HOME=/devloop-state');
-      } else {
-        mount(dir, '/codex', false);
-      }
-    }
-    args.push('--env', 'CODEX_HOME=/codex');
-    if ('apiKeyEnv' in r.p.codex) {
-      env.CODEX_API_KEY = process.env[r.p.codex.apiKeyEnv];
-      if (!env.CODEX_API_KEY)
-        throw new Infrastructure('Missing ' + r.p.codex.apiKeyEnv);
-      args.push('--env', 'CODEX_API_KEY', '--env', 'OPENAI_API_KEY');
-      env.OPENAI_API_KEY = env.CODEX_API_KEY;
-    } else {
-      mount(realpathSync(r.p.codex.authFile), '/codex/auth.json', true);
-    }
   }
   try {
     const result = await command(
@@ -232,8 +153,6 @@ export async function container(
       [...args, '--entrypoint', argv[0], r.p.image, ...argv.slice(1)],
       {
         env,
-        input,
-        onLine,
         signal: s,
         ms: Math.max(
           1,
@@ -277,7 +196,7 @@ export async function browserContainer(
         'Browser service ' + service.image + ' failed to start: ' + result.err.trim().slice(-1000),
       );
     }
-    return await container(r, 'command', args, signal, undefined, undefined, false, undefined, {
+    return await container(r, 'command', args, signal, {
       network, env: isolated.env ?? {},
     });
   } finally {

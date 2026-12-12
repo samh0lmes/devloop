@@ -496,12 +496,26 @@ function newRun() {
       projects[0].name,
     ),
     ticket = el('input');
-  ticket.required = true;
-  ticket.placeholder = projects[0].prefixes[0] + '-123';
+  const source = select(['Linear ticket', 'Task description'], 'Linear ticket');
+  const task = el('textarea');
+  task.maxLength = 16000;
+  const ticketField = field('Linear ticket', ticket);
+  const taskField = field('Task description', task);
+  function drawSource() {
+    const local = source.value === 'Task description';
+    ticketField.hidden = local;
+    taskField.hidden = !local;
+    ticket.required = !local;
+    task.required = local;
+  }
+  source.onchange = drawSource;
+  drawSource();
   ticket.autocapitalize = 'characters';
   const top = el('div', 'grid');
-  top.append(field('Project', project), field('Linear ticket', ticket));
-  form.append(top);
+  top.append(field('Project', project), field('Input', source));
+  form.append(top, ticketField, taskField);
+  const runInput = () => source.value === 'Task description'
+    ? { task: task.value.trim() } : { ticket: ticket.value.trim().toUpperCase() };
   const settings = el('div');
   form.append(settings);
   const resolved = el('p', 'context');
@@ -509,7 +523,7 @@ function newRun() {
   let getValues;
   function draw() {
     const p = projects.find((p) => p.name === project.value);
-    ticket.placeholder = p.prefixes[0] + '-123';
+    ticket.placeholder = (p.prefixes[0] || 'DEMO') + '-123';
     settings.replaceChildren();
     const get = {};
     for (const [stage, label] of Object.entries(modelStages)) {
@@ -521,23 +535,27 @@ function newRun() {
       if (stage === 'qa') provider.append(new Option('Scripted browser flows', 'scripted'));
       if (stage === 'remediation' && !p.customRemediation)
         provider.append(new Option('Use implementation settings', 'inherit'));
-      const defaultProvider = m.provider ?? 'codex';
+      const preferred = m.provider ?? 'codex';
+      const defaultProvider = p.providers.includes(preferred) ? preferred : (p.providers[0] || preferred);
       for (const value of new Set([...p.providers, defaultProvider]))
         provider.append(new Option(providerLabels[value], value));
       provider.value = stage === 'qa' && !p.qaAgent ? 'scripted' :
         stage === 'remediation' && !p.customRemediation ? 'inherit' : defaultProvider;
       list.id = 'suggest-' + stage;
       model.setAttribute('list', list.id);
-      const effort = select(state.efforts, m.effort ?? 'medium');
+      const effort = select(['default', ...state.efforts], m.effort ?? 'default');
       const modelField = field(label + ' model', model);
       const effortField = field('Reasoning effort', effort);
       function drawProvider() {
         const active = provider.value === 'codex' || provider.value === 'claude';
         modelField.hidden = !active;
-        effortField.hidden = provider.value !== 'codex';
-        model.required = active;
-        model.value = provider.value === defaultProvider ? m.model : '';
-        model.placeholder = provider.value === 'claude' ? 'Claude model ID' : 'Model ID or alias';
+        effortField.hidden = !active;
+        effort.replaceChildren(...['default', ...state.efforts.filter((e) =>
+          provider.value !== 'claude' || ['low', 'medium', 'high', 'xhigh', 'max'].includes(e))]
+          .map((e) => new Option(e === 'default' ? 'CLI default' : e, e)));
+        if (provider.value === preferred) effort.value = m.effort ?? 'default';
+        model.value = provider.value === preferred && m.model !== 'default' ? m.model : '';
+        model.placeholder = 'CLI default';
         list.replaceChildren();
         const values = Object.values(p.models)
           .filter((v) => (v.provider ?? 'codex') === provider.value)
@@ -556,8 +574,8 @@ function newRun() {
       settings.append(grid);
       get[stage] = () => ['inherit', 'scripted'].includes(provider.value) ? undefined : ({
         provider: provider.value,
-        model: model.value.trim(),
-        ...(provider.value === 'codex' && { effort: effort.value }),
+        model: model.value.trim() || 'default',
+        ...(effort.value && effort.value !== 'default' && { effort: effort.value }),
       });
     }
     const budget = budgets(p.limits);
@@ -593,7 +611,8 @@ function newRun() {
   const copy = button('Copy run command', async () => {
     if (!form.reportValidity()) return;
     const { models, limits, scriptedQA } = getValues();
-    const args = ['devloop', 'run', ticket.value.trim().toUpperCase(), '--project', project.value];
+    const input = runInput();
+    const args = ['devloop', 'run', '--project', project.value, ...(input.task !== undefined ? ['--task=' + input.task] : [input.ticket])];
     for (const [stage, selection] of Object.entries(models)) {
       const prefix = stage === 'implementation' ? '' : stage + '-';
       for (const [key, value] of Object.entries(selection ?? {}))
@@ -616,9 +635,9 @@ function newRun() {
     start.disabled = true;
     try {
       await control(
-        { project: project.value, ticket: ticket.value.trim().toUpperCase() },
+        { project: project.value, ...runInput() },
         'run',
-        getValues(),
+        { ...getValues(), ...runInput() },
         true,
       );
     } catch (err) {

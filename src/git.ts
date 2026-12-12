@@ -9,6 +9,7 @@ export function hostEnv(): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
+    SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
     LANG: 'C.UTF-8',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
@@ -16,7 +17,6 @@ export function hostEnv(): NodeJS.ProcessEnv {
     GH_PROMPT_DISABLED: '1',
   };
 }
-export const savedGithubSession = new WeakMap<Run, string>();
 export function ghEnv(r: Run) {
   const env = hostEnv();
   const key = r.p.github.tokenEnv;
@@ -25,8 +25,6 @@ export function ghEnv(r: Run) {
     env.GH_TOKEN = process.env[key];
   } else if (process.env.GH_CONFIG_DIR)
     env.GH_CONFIG_DIR = process.env.GH_CONFIG_DIR;
-  if (!key && savedGithubSession.has(r))
-    env.GH_TOKEN = savedGithubSession.get(r);
   return env;
 }
 export function origin(r: Run) {
@@ -57,6 +55,8 @@ export async function checkRepo(r: Run, s: AbortSignal) {
   if (!existsSync(r.p.repoPath))
     throw new Human('Local checkout directory does not exist: ' + r.p.repoPath);
   const url = await git(['remote', 'get-url', 'origin'], s, r.p.repoPath);
+  if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[\w.-]+\/[\w.-]+$/i.test(url))
+    throw new Human('Expected the local origin to use HTTPS or SSH on github.com');
   const identity = url
     .replace(
       /^https:\/\/github\.com\/|^git@github\.com:|^ssh:\/\/git@github\.com\//,
@@ -66,6 +66,7 @@ export async function checkRepo(r: Run, s: AbortSignal) {
   if (identity.toLowerCase() !== r.p.github.repo.toLowerCase())
     throw new Human('Local origin and configured GitHub repository differ');
   await git(['check-ref-format', '--branch', r.p.base], s);
+  return url;
 }
 export async function prepare(r: Run, s: AbortSignal, saveBase?: () => void) {
   mkdirSync(r.dir, { recursive: true });
@@ -79,7 +80,7 @@ export async function prepare(r: Run, s: AbortSignal, saveBase?: () => void) {
         bare(r),
         'fetch',
         '--no-tags',
-        origin(r),
+        await checkRepo(r, s),
         'refs/heads/' + r.p.base,
       ],
       s,

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { z } from 'zod';
+import { runAgent } from '../src/agent.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { configSchema, example, resolveModels, validateModels } from '../src/config.ts';
 import { newRun, Store } from '../src/state.ts';
 import { recordClaudeResponse, usageReport } from '../src/usage.ts';
@@ -14,7 +14,7 @@ test('mixed providers resolve independently and round-trip with a run', (t) => {
   const cfg = configSchema.parse(example);
   const p = cfg.projects.demo;
   p.claude = { apiKeyEnv: 'DEMO_CLAUDE_KEY' };
-  p.models = { review: { provider: 'claude', model: 'review-model' } };
+  p.models = { implementation: { model: 'sol', effort: 'medium' }, review: { provider: 'claude', model: 'review-model' } };
   const models = resolveModels(cfg, p, {
     qa: { provider: 'claude', model: 'qa-model' },
     remediation: { model: 'astra', effort: 'high' },
@@ -26,7 +26,7 @@ test('mixed providers resolve independently and round-trip with a run', (t) => {
     model: m.model,
     supportedReasoningEfforts: [{ reasoningEffort: m.effort! }],
   })), true);
-  assert.throws(() => resolveModels(cfg, p, { implementation: { provider: 'claude' } }), /Set a Claude Code model/);
+  assert.equal(resolveModels(cfg, p, { implementation: { provider: 'claude' } }).implementation.model, 'default');
   const db = new Store(join(root, 'demo'));
   t.after(() => {
     db.db.close();
@@ -45,46 +45,43 @@ test('mixed providers resolve independently and round-trip with a run', (t) => {
   assert.equal(usageReport(run, db).byProvider[0].provider, 'claude');
 });
 
-test('Claude bridge resumes an explicit session and emits structured results and cache usage', (t) => {
+test('Claude streams usage, resumes the exact local session, and receives no API keys', async (t) => {
   const path = mkdtempSync(join(tmpdir(), 'devloop-claude-'));
   t.after(() => rmSync(path, { recursive: true, force: true }));
+  const id = 'd4915165-f085-4c40-afe6-3a98d2f490fd';
   const fixture = `#!/usr/bin/env node
 const assert = require('node:assert/strict');
 const args = process.argv.slice(2);
 const option = (f) => args[args.indexOf(f) + 1];
-assert.equal(option('--resume'), 'existing-session');
+assert.equal(option('--resume'), '${id}');
 assert.equal(option('--model'), 'review-model');
 assert.equal(option('--tools'), 'Read,Glob,Grep');
 assert.equal(option('--permission-mode'), 'dontAsk');
-assert.equal(process.env.ANTHROPIC_API_KEY, 'synthetic-fixture-key');
+assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 const emit = (v) => console.log(JSON.stringify(v));
-emit({type:'system',subtype:'init',session_id:'existing-session'});
+emit({type:'system',subtype:'init',session_id:'${id}'});
 emit({type:'assistant',message:{id:'msg-1',model:'review-model',usage:{
   input_tokens:8,cache_creation_input_tokens:4,cache_read_input_tokens:5,output_tokens:3
 }}});
-emit({type:'result',subtype:'success',is_error:false,structured_output:{
-  summary:'Looks good', humanInput:null, findings:[], humanQA:[], browserScenarios:[]
-}});
+emit({type:'result',subtype:'success',is_error:false,structured_output:{summary:'Looks good'}});
 `;
   writeFileSync(join(path, 'claude'), fixture, { mode: 0o700 });
-  const worker = fileURLToPath(new URL('../src/claude-worker.ts', import.meta.url));
-  const env = { ...process.env, PATH: path + ':' + process.env.PATH,
-    ANTHROPIC_API_KEY: 'synthetic-fixture-key', OPENAI_API_KEY: 'unrelated-fixture-key' };
-  const run = (threadId: string) => spawnSync(process.execPath, [worker], {
-    env,
-    input: JSON.stringify({ role: 'review', model: { model: 'review-model' },
-      threadId, prompt: 'Review this change.', maxTurns: 3 }),
-    encoding: 'utf8',
+  const prior = process.env.PATH;
+  process.env.PATH = path + ':' + prior;
+  const oldKey = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'fixture-key';
+  t.after(() => {
+    process.env.PATH = prior;
+    if (oldKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = oldKey;
   });
-  const output = run('existing-session');
-  assert.equal(output.status, 0, output.stdout + output.stderr);
-  const [session, usage, result] = output.stdout.trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(session.session, 'existing-session');
-  assert.deepEqual(usage.usage, { input_tokens: 17, cached_input_tokens: 5, output_tokens: 3 });
-  assert.equal(result.result.summary, 'Looks good');
-  const incompatible = run('different-session');
-  assert.equal(incompatible.status, 1);
-  assert.match(incompatible.stdout, /infrastructure/);
-  assert.doesNotMatch(incompatible.stdout + incompatible.stderr, /fixture-key/);
+  const events: unknown[] = [];
+  const result = await runAgent({
+    role: 'review', model: { provider: 'claude', model: 'review-model' }, cwd: path, session: id,
+    schema: z.strictObject({ summary: z.string() }), prompt: 'Review', signal: AbortSignal.timeout(5000),
+    timeout: 5000, onSession: (session) => events.push(session), usage: (receipt) => events.push(receipt),
+  });
+  assert.deepEqual(events, [id, { input_tokens: 17, cached_input_tokens: 5, output_tokens: 3 }]);
+  assert.deepEqual(result.value, { summary: 'Looks good' });
 });

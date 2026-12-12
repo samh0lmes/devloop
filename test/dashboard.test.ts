@@ -247,16 +247,23 @@ test(
         await page.getByLabel('Linear ticket').getAttribute('placeholder'),
         'OTHER-123',
       );
-      await page.getByLabel('Review provider').selectOption('claude');
+      const providerSelect = page.getByLabel('Review provider');
+      const reviewProvider = await providerSelect.locator('option[value=claude]').count() ? 'claude' : 'codex';
+      await providerSelect.selectOption(reviewProvider);
       await page.getByLabel('Review model').fill('review-model');
       assert.equal(await page.getByLabel('Review model').inputValue(), 'review-model');
-      await page.getByText(/Review Claude Code review-model/).waitFor();
+      await page.getByText(/Review (Claude Code|Codex) review-model/).waitFor();
       await page.getByLabel('Linear ticket').fill('OTHER-5');
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
       await page.getByRole('button', { name: 'Copy run command' }).click();
       await page.getByText('Run command copied.').waitFor();
       assert.match(await page.evaluate(() => navigator.clipboard.readText()),
-        /devloop run OTHER-5 .*--review-provider claude --review-model review-model/);
+        new RegExp('devloop run --project other OTHER-5 .*--review-provider ' + reviewProvider + ' --review-model review-model'));
+      await page.getByLabel('Input', { exact: true }).selectOption('Task description');
+      await page.getByLabel('Task description').fill('Update the exhibit filter.');
+      await page.getByRole('button', { name: 'Copy run command' }).click();
+      await page.getByText('Run command copied.').waitFor();
+      assert.match(await page.evaluate(() => navigator.clipboard.readText()), /--task=Update the exhibit filter/);
       await page.getByRole('button', { name: 'Close dialog' }).click();
       assert.deepEqual(errors, []);
     } finally {

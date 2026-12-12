@@ -10,7 +10,7 @@ export function protectSecret(value?: string) {
 
 export function protectProject(p: Project) {
   const refs = [
-    p.linear.authEnv,
+    p.linear?.authEnv,
     p.github.tokenEnv,
     p.codex && 'apiKeyEnv' in p.codex ? p.codex.apiKeyEnv : undefined,
     p.claude?.apiKeyEnv,

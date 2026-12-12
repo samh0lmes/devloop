@@ -119,6 +119,8 @@ export interface Run {
   branch: string;
   dir: string;
   ticket?: Ticket;
+  task?: string;
+  nativeSessions?: Record<string, string[]>;
   base?: string;
   head?: string;
   session?: string;
