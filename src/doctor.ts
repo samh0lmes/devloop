@@ -85,7 +85,8 @@ export async function doctor(r: Run, key?: string): Promise<Row[]> {
       check('Browser runner prerequisites', async () => {
         const browser = r.p.browser!;
         const probe = readFileSync(new URL('./verification-probe.mjs', import.meta.url), 'utf8');
-        const bins = [...browser.start, ...browser.flows].map((argv) => argv[0]).filter((bin) => !bin.includes('/'));
+        const bins = [...(browser.isolated?.prepare ?? []), ...browser.start, ...browser.flows]
+          .map((argv) => argv[0]).filter((bin) => !bin.includes('/'));
         success(await command('docker', ['run', '--rm', '--pull=never', '--network=none',
           '--entrypoint', 'node', r.p.image, '--input-type=module', '-e', probe, '--',
           JSON.stringify({ bins: [...new Set(bins)], env: [], browser: !!browser.readyUrl })],

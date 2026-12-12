@@ -341,7 +341,7 @@ export class Store {
   }
   completedReviews(
     r: Run,
-  ): { head: string; result: Review; decisionCount?: number }[] {
+  ): { head: string; result: Review; round?: number; decisionCount?: number }[] {
     return this.db
       .prepare(
         "SELECT payload FROM events WHERE ticket=? AND stage='review' AND json_extract(payload,'$.event')='review' AND json_extract(payload,'$.base')=? ORDER BY n",

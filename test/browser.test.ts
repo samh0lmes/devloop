@@ -30,6 +30,25 @@ test('browser worker distinguishes a launched app exiting from an unavailable ru
   assert.match(invalid.err, /must use loopback/);
 });
 
+test('browser setup waits for loopback services and shares the flow environment', async (t) => {
+  const service = createServer((socket) => socket.end()).listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  t.after(() => service.close());
+  const { port } = service.address() as { port: number };
+  const dir = mkdtempSync(join(tmpdir(), 'devloop-browser-prepare-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = await command(process.execPath, [worker, JSON.stringify({
+    servicePorts: [port],
+    prepare: [[process.execPath, '-e',
+      'require("fs").writeFileSync("prepared",process.env.DEVLOOP_QA_SCENARIOS)']],
+    start: [],
+    flows: [[process.execPath, '-e',
+      'require("assert").strictEqual(require("fs").readFileSync("prepared","utf8"),process.env.DEVLOOP_QA_SCENARIOS)']],
+    scenarios: [{ id: 'fixture' }],
+  })], { cwd: dir, ms: 10000 });
+  assert.equal(run.code, 0, run.err);
+});
+
 test(
   'browser worker waits for the local app, runs a real Chromium check and reports failures',
   {

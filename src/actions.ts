@@ -5,7 +5,7 @@ import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
 import { review, implementation, qaAssessment, resultContract, Human, Infrastructure } from './contract.ts';
 import { agentProvider, type Model } from './config.ts';
 import { Store, type Run, type Check } from './state.ts';
-import { container, sweep, prepareNetwork } from './container.ts';
+import { browserContainer, container, sweep, prepareNetwork } from './container.ts';
 import { withLease } from './leases.ts';
 import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
@@ -222,6 +222,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       r.p.browser && browserApplies(r, changed) ? r.p.browser : undefined;
     const bins = [
       ...r.p.checks.map((c) => c.argv),
+      ...(browser?.isolated?.prepare ?? []),
       ...(browser?.start ?? []),
       ...(browser?.flows ?? []),
     ]
@@ -428,8 +429,13 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         ).split('\n'),
       );
       const browser = r.p.browser;
+      const isolated = browser?.isolated;
+      const browserEnvironments = isolated
+        ? [isolated.env, ...isolated.services.map(({ env }) => env)]
+        : [r.p.checkEnv];
+      const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
       const redact = (value: string) => {
-        for (const ref of Object.values(r.p.checkEnv)) {
+        for (const ref of browserRefs) {
           const secret = process.env[ref];
           if (secret) value = value.replaceAll(secret, '[redacted]');
         }
@@ -448,16 +454,18 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         const flows = browser.flows.map((cmd) =>
           cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
         );
-        const qa = await container(
-          r,
-          'command',
-          [
-            'node',
-            '/opt/devloop/src/browser-worker.ts',
-            JSON.stringify({ ...browser, flows, scenarios: plan }),
-          ],
-          s,
-        );
+        const qa = await browserContainer(r, [
+          'node',
+          '/opt/devloop/src/browser-worker.ts',
+          JSON.stringify({
+            start: browser.start,
+            readyUrl: browser.readyUrl,
+            prepare: browser.isolated?.prepare,
+            servicePorts: browser.isolated?.services.map(({ port }) => port),
+            flows,
+            scenarios: plan,
+          }),
+        ], s);
         await clean(r, s);
         r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact);
         const failures = r.browserEvidence.scenarios.filter(

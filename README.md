@@ -112,6 +112,46 @@ PostgreSQL, Redis and other services reached through configured environment refe
 
 Name each check and supply an argument vector. Setup and teardown also take argument vectors. Containers start in the run worktree. Bake project tooling into the configured image or install dependencies into the worktree during setup. The browser configuration includes path and label triggers, app startup commands, a loopback readiness URL and flow commands. Devloop substitutes `{ticket}` in flow arguments and supplies the reviewed scenarios as `DEVLOOP_QA_SCENARIOS`. Emit evidence for each scenario and use a nonzero exit for flow failures. Write screenshots and reports to `DEVLOOP_ARTIFACTS_DIR`, which points to that run’s private artifacts directory.
 
+### Disposable browser databases
+
+Set `browser.isolated` when the app and fixtures need fresh services on
+loopback. Devloop starts the configured local images in a private network
+namespace and waits for their TCP ports. It runs `prepare` in the browser
+container before starting the app. Use those commands to migrate the database,
+seed reference data, or build assets. The app, fixtures and browser share the
+same loopback network. The namespace has no external network connection.
+Devloop removes the services and their data after the run.
+
+Merge this example into a project's existing `browser` settings. Set the
+environment variables in the shell that starts Devloop. Define
+`DEMO_BROWSER_DATABASE_URL` with host `127.0.0.1`, port `5432`, and the
+disposable database and password. Keep `prepare` commands runnable offline.
+
+```json
+{
+  "isolated": {
+    "services": [
+      {
+        "image": "postgres:16",
+        "port": 5432,
+        "env": {
+          "POSTGRES_DB": "DEMO_BROWSER_DB",
+          "POSTGRES_PASSWORD": "DEMO_BROWSER_PASSWORD"
+        }
+      }
+    ],
+    "env": {
+      "DATABASE_URL": "DEMO_BROWSER_DATABASE_URL"
+    },
+    "prepare": [["npm", "run", "db:migrate"]]
+  }
+}
+```
+
+For a frontend configured at build time, include its loopback API URL in
+`isolated.env` and run the build in `prepare`. This browser environment is
+configured separately from `checkEnv`, which supplies ordinary checks.
+
 ## Run controls
 
 ```sh

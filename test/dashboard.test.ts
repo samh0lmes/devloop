@@ -316,6 +316,79 @@ test('configured credential values are redacted in saved events and the dashboar
   }
 });
 
+test('dashboard summarizes saved review findings against the current revision', async (t) => {
+  const f = await fixture();
+  try {
+    const r = f.r;
+    r.base = 'base-revision';
+    r.stage = 'review';
+    r.rounds = 3;
+    const finding = (kind: 'blocking' | 'optional' | 'dependency', explanation: string) => ({
+      kind, severity: 'medium', file: 'src/exhibits.ts', line: 28,
+      explanation, remediation: 'Update the exhibit inventory.',
+    });
+    const result = {
+      summary: 'The inventory has one accounting issue and possible cleanup.',
+      findings: [
+        finding('optional', 'A duplicated label can be simplified.'),
+        finding('dependency', 'A representative fixture is still needed.'),
+        finding('blocking', 'Loaned exhibits are counted twice.'),
+      ],
+      humanQA: [],
+    };
+    f.db.save(r, 'review', { head: r.head, base: r.base, round: r.rounds, result });
+    delete r.pendingInput;
+    r.stage = 'implement';
+    r.status = 'paused';
+    r.failureKind = 'budget';
+    r.reason = 'reviews limit reached (3 / 3)';
+    f.db.save(r, 'paused');
+
+    const url = f.url + '/api/detail?ticket=' + r.key + '&project=' + r.project;
+    const listed = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    assert.equal(listed.latestReview.round, 3);
+    assert.equal(listed.latestReview.current, true);
+    assert.deepEqual(listed.latestReview.counts, { blocking: 1, dependency: 1, optional: 1 });
+    const detail = await (await fetch(url)).json();
+    assert.deepEqual(detail.latestReview.findings, result.findings);
+
+    await t.test('shows Blocker, Cleanup and Dependency labels in the browser', {
+      skip: !process.env.DEVLOOP_TEST_CHROMIUM,
+    }, async () => {
+      const browser = await chromium.launch({ executablePath: process.env.DEVLOOP_TEST_CHROMIUM });
+      try {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.goto(f.url);
+        await page.getByText('1 blocker', { exact: true }).waitFor();
+        await page.getByText('1 cleanup item', { exact: true }).waitFor();
+        // Check a dashboard that was started before the review API was added.
+        await page.route(/\/api\/detail\?/, async (route) => {
+          const response = await route.fetch();
+          const legacy = await response.json();
+          delete legacy.latestReview;
+          await route.fulfill({ response, json: legacy });
+        });
+        await page.getByRole('button', { name: 'Budgets & details' }).click();
+        const panel = page.getByRole('dialog');
+        for (const label of ['Blocker', 'Cleanup', 'Dependency'])
+          await panel.getByText(label, { exact: true }).waitFor();
+        await panel.getByText('Loaned exhibits are counted twice.', { exact: true }).waitFor();
+        await panel.getByText('A duplicated label can be simplified.', { exact: true }).waitFor();
+      } finally {
+        await browser.close();
+      }
+    });
+
+    r.head = 'new-revision';
+    f.db.save(r, 'start');
+    const newer = await (await fetch(url)).json();
+    assert.equal(newer.latestReview.current, false);
+    assert.equal(newer.latestReview.head, '57a321f');
+  } finally {
+    await f.close();
+  }
+});
+
 test(
   'budget stop is editable on the run card across polls, and saving preserves the checkpoint',
   { skip: !process.env.DEVLOOP_TEST_CHROMIUM },
