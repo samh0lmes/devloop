@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync, mkdirSync } from 'node:fs';
 import { command, success } from './proc.ts';
 import { Human, Infrastructure } from './contract.ts';
 import type { Run } from './state.ts';
+import { redact } from './redact.ts';
 export function work(r: Run) {
   const checkout = r.checkout ?? 'work';
   if (!/^work(?:-rebase-[a-f0-9]{12})?$/.test(checkout))
@@ -139,13 +140,32 @@ export async function clean(r: Run, s: AbortSignal) {
       'Worktree revision or files changed outside implementation. Inspect before continuing.',
     );
 }
+function commitLine(value?: string | null) {
+  return redact(value ?? '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+}
+
+function snapshotSubject(r: Run) {
+  const title = commitLine(r.ticket?.title);
+  const description = commitLine(r.summary?.commitMessage) ||
+    commitLine(r.summary?.summary.split(/\r?\n/).find((line) => line.trim()));
+  let subject: string;
+  if (r.head !== r.base) subject = description || 'Refine implementation for ' + r.key;
+  else if (title === r.key || [':', ' ', '–', '—'].some((separator) => title.startsWith(r.key + separator)))
+    subject = title;
+  else subject = r.key + ': ' + (title || description || 'Implement ticket');
+  const characters = Array.from(subject);
+  return characters.length <= 72 ? subject : characters.slice(0, 71).join('').trimEnd() + '…';
+}
+
 export async function snapshot(r: Run, s: AbortSignal) {
   await guard(r, s);
   const current = await git(['rev-parse', 'HEAD'], s, work(r));
+  const subject = snapshotSubject(r);
+  const trailer = 'Devloop-Snapshot: ' + r.id + '/' + r.turns;
   if (current !== r.head) {
     const marker = await git(['log', '-1', '--format=%B'], s, work(r));
     if (
-      marker !== 'Devloop ' + r.key + ' snapshot ' + r.turns ||
+      (marker !== subject + '\n\n' + trailer && marker !== 'Devloop ' + r.key + ' snapshot ' + r.turns) ||
       (await git(['rev-parse', 'HEAD^'], s, work(r))) !== r.head
     )
       throw new Human('Unexpected commit during snapshot recovery');
@@ -160,8 +180,8 @@ export async function snapshot(r: Run, s: AbortSignal) {
           '-c',
           'user.email=devloop@localhost',
           'commit',
-          '-m',
-          'Devloop ' + r.key + ' snapshot ' + r.turns,
+          '-m', subject,
+          '-m', trailer,
         ],
         s,
         work(r),

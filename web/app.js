@@ -10,7 +10,7 @@ const modelStages = {
 };
 const providerLabels = { codex: 'Codex', claude: 'Claude Code' };
 const needsInput = (r) =>
-  ['awaiting_human_input', 'paused', 'blocked'].includes(r.status);
+  ['awaiting_human_input', 'awaiting_manual_qa', 'paused', 'blocked'].includes(r.status);
 const active = (r) => ['running', 'ready'].includes(r.status);
 const keyOf = (r) => r.project + '/' + r.ticket;
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString());
@@ -216,10 +216,25 @@ function budgetEditor(r, stop) {
   };
   return form;
 }
+function currentActivity(r) {
+  if (r.stage === 'implement') return r.manualFeedback || r.remediating ? 'Addressing feedback' : 'Implementing';
+  if (r.stage === 'review') return 'Reviewing';
+  if (r.stage === 'checks') return r.phase === 'browser' ? 'Running browser QA' : 'Running tests';
+  if (r.stage === 'ci') return 'Waiting for CI';
+  if (r.stage === 'draft' || r.stage === 'publish') return 'Updating draft PR';
+  if (r.stage === 'teardown' || r.stage === 'handoff') return 'Verifying handoff';
+  return 'Preparing';
+}
+function elapsed(ms) {
+  const seconds = Math.floor((ms ?? 0) / 1000);
+  return Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+}
 function badge(r) {
+  if (r.workspaceAgent) return 'Agent session open';
   if (r.cancelRequested && active(r)) return 'Cancelling';
   if (r.pauseRequested) return 'Pausing';
   if (r.status === 'awaiting_human_input') return 'Decision needed';
+  if (r.status === 'awaiting_manual_qa') return 'Awaiting manual QA';
   if (r.kind === 'budget' && r.status === 'paused') {
     const stop = stoppedBudget(r);
     return stop && r.limits[stop.name] > stop.used
@@ -228,11 +243,11 @@ function badge(r) {
   }
   return (
     {
-      running: r.stage,
-      done: r.pr ? 'PR ready' : 'Completed',
+      running: currentActivity(r),
+      done: r.manualApproval ? 'Approved' : r.pr ? 'PR ready' : 'Completed',
       ready: 'Ready',
       paused: 'Paused',
-      blocked: 'Blocked',
+      blocked: r.kind === 'implementation' ? 'Failed' : 'Blocked',
       cancelled: 'Cancelled',
     }[r.status] ?? r.status
   );
@@ -312,7 +327,12 @@ function buildCard(r) {
   const attention = needsInput(r),
     d = el('article', 'card' + (attention ? ' attention-card' : '')),
     head = el('div', 'card-head'),
-    id = el('h3', '', r.ticket);
+    id = el('h3');
+  id.append(button(r.ticket, () => details(r), 'card-title'));
+  d.addEventListener('click', (event) => {
+    if (!event.target.closest('button,a,input,textarea,select,label,summary,form') && !window.getSelection()?.toString())
+      details(r);
+  });
   head.append(id, el('small', 'muted', r.project));
   d.append(head);
   if (r.title) d.append(el('p', 'title', r.title));
@@ -323,7 +343,15 @@ function buildCard(r) {
       badge(r),
     ),
   );
-  if (attention) {
+  const metadata = [r.branch, r.pr && ('PR #' + r.pr.split('/').at(-1)), r.environment && ('App ' + r.environment.toLowerCase())].filter(Boolean);
+  if (metadata.length) d.append(el('p', 'muted workspace-meta', metadata.join(' · ')));
+  if (r.status === 'awaiting_manual_qa') {
+    const row = el('div', 'actions');
+    row.append(button('Review workspace', () => details(r), 'primary'));
+    const pr = renderPR(r);
+    if (pr) row.append(pr);
+    d.append(row);
+  } else if (attention) {
     const q = r.question;
     const stop = stoppedBudget(r);
     const pauseMessage = stop
@@ -392,6 +420,7 @@ function buildCard(r) {
         providerLabels[currentModel.provider ?? 'codex'],
         currentModel.model,
         currentModel.effort,
+        active(r) ? elapsed(r.elapsedMs) : undefined,
       ].filter(Boolean).join(' · ')),
     );
     const controls = el('div', 'actions'),
@@ -421,7 +450,7 @@ function section(id, title, runs, empty) {
   let prev = h;
   for (const r of runs) {
     const key = keyOf(r),
-      sig = JSON.stringify(r);
+      sig = JSON.stringify({ ...r, elapsedMs: active(r) ? Math.floor((r.elapsedMs ?? 0) / 15000) : undefined });
     let entry = cards.get(key);
     if (entry?.sig !== sig) {
       entry = { sig, node: buildCard(r) };
@@ -714,6 +743,126 @@ function table(rows) {
   }
   return wrap;
 }
+function workspaceSections(r, data) {
+  const w = data.workspace;
+  if (!w) return;
+  const section = el('section', 'workspace-section');
+  section.append(el('h3', '', 'Workspace'));
+  textLine(section, 'Branch', data.detail.branch);
+  textLine(section, 'Worktree', w.path ?? 'The saved worktree is missing or not prepared yet.');
+  textLine(section, 'Agent', providerLabels[(r.remediating ? r.models?.remediation : r.models?.implementation)?.provider ?? 'codex']);
+  textLine(section, 'Environment', w.development ? w.environment : 'Configure a local development profile to open the app.');
+  if (w.url) textLine(section, 'App URL', w.url);
+  if (w.error) section.append(el('p', 'context err', w.error));
+  if (active(r) || r.workspaceAgent) section.append(el('p', 'context', 'An agent may be editing this worktree. Editing actions unlock after the worker stops.'));
+  const actions = el('div', 'actions');
+  const whyReadOnly = w.path ? 'Wait for the current worker to stop.' : 'Prepare or restore the saved worktree.';
+  function add(label, enabled, reason, handler) {
+    const item = button(label, handler);
+    item.disabled = !enabled;
+    if (!enabled) {
+      item.title = reason;
+      item.setAttribute('aria-description', reason);
+    }
+    actions.append(item);
+    return item;
+  }
+  add('Open in VS Code', w.editable && w.editor, w.editable ? 'Install the VS Code code command in PATH.' : whyReadOnly,
+    () => control(r, 'open-editor'));
+  add('Open Terminal', w.editable && w.terminal, w.editable ? 'Install a supported terminal application.' : whyReadOnly,
+    () => control(r, 'open-terminal'));
+  add('Resume Agent', w.editable && w.terminal && w.session,
+    !w.editable ? whyReadOnly : !w.session ? 'The implementation session is unavailable in the current CLI profile.' : 'Install a supported terminal application.',
+    () => control(r, 'resume-agent'));
+  add('Copy Worktree Path', !!w.path, whyReadOnly, async () => {
+    try { await navigator.clipboard.writeText(w.path); msg('Worktree path copied.'); }
+    catch { msg('Copy the worktree path shown above.', true); }
+  });
+  if (w.url && /^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(w.url)) {
+    const app = el('a', 'button', 'Open App');
+    app.href = w.url;
+    app.target = '_blank';
+    app.rel = 'noopener noreferrer';
+    actions.append(app);
+  } else add('Open App', false, w.development ? 'Start this environment first.' : 'Configure a development profile.');
+  if (w.development) {
+    const refreshAction = (action, label) => add(label, w.editable, whyReadOnly, async () => {
+      msg(label + ' in progress…');
+      if (await control(r, action)) await details(r);
+    });
+    if (w.environment === 'Running' || w.environment === 'Unavailable') {
+      refreshAction('workspace-restart', 'Restart environment');
+      refreshAction('workspace-stop', 'Stop environment');
+    } else refreshAction('workspace-start', 'Start environment');
+  }
+  section.append(actions);
+  body.append(section);
+}
+function manualQASection(r, data) {
+  const items = data.detail.manualChecklist ?? [];
+  const images = data.images ?? [];
+  if (r.status !== 'awaiting_manual_qa' && !items.length && !images.length) return;
+  const section = el('section');
+  section.append(el('h3', '', 'Manual QA'));
+  if (items.length) {
+    const list = el('ul');
+    for (const item of items) list.append(el('li', '', typeof item === 'string' ? item : item.action + ' Expected: ' + item.expected));
+    section.append(list);
+  }
+  if (images.length) {
+    const gallery = el('div', 'workspace-images');
+    for (const image of images) {
+      const params = new URLSearchParams({ ticket: r.ticket, project: r.project, file: image.file });
+      const figure = el('figure'), link = el('a'), thumb = el('img');
+      link.href = '/api/workspace-image?' + params;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      thumb.src = link.href;
+      thumb.alt = image.label;
+      thumb.loading = 'lazy';
+      link.append(thumb);
+      figure.append(link, el('figcaption', '', image.label));
+      gallery.append(figure);
+    }
+    section.append(gallery);
+  }
+  if (r.status === 'awaiting_manual_qa') {
+    const key = keyOf(r) + ':manual';
+    const input = el('textarea');
+    input.maxLength = 16000;
+    input.value = drafts.get(key)?.text ?? '';
+    input.oninput = () => drafts.set(key, { text: input.value });
+    const screenshot = el('input');
+    screenshot.type = 'file';
+    screenshot.accept = 'image/png,image/jpeg';
+    const controls = el('div', 'actions');
+    const send = button('Send feedback & resume', async () => {
+      if (!input.value.trim()) { msg('Enter feedback first.', true); input.focus(); return; }
+      send.disabled = true;
+      try {
+        const file = screenshot.files?.[0];
+        let image;
+        if (file) {
+          if (file.size > 2_000_000) throw Error('Use a screenshot below 2 MB.');
+          image = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => reject(Error('Could not read the chosen screenshot.'));
+            reader.readAsDataURL(file);
+          });
+        }
+        if (await control(r, 'respond', { response: input.value.trim(), edits: true, resume: true, image }, true)) drafts.delete(key);
+      } catch (error) { msg(error.message, true); }
+      finally { send.disabled = false; }
+    });
+    controls.append(send, button('Approve revision', () => control(r, 'approve', {}, true), 'primary'));
+    section.append(field('Implementation feedback', input));
+    if ((r.models?.implementation?.provider ?? 'codex') === 'codex')
+      section.append(field('Attach a screenshot for Codex (PNG or JPEG, up to 2 MB)', screenshot));
+    section.append(controls);
+  }
+  body.append(section);
+}
 async function details(input) {
   const r = state.runs.find((v) => keyOf(v) === keyOf(input));
   if (!r) return;
@@ -745,7 +894,7 @@ async function details(input) {
     if (pr) controls.append(pr);
     if (r.status === 'running' && !r.pauseRequested)
       controls.append(button('Pause run', () => control(r, 'pause', {}, true)));
-    if (needsInput(r) && !r.question)
+    if (needsInput(r) && !r.question && r.status !== 'awaiting_manual_qa')
       controls.append(
         button(
           r.status === 'blocked' ? 'Retry current stage' : 'Resume run',
@@ -775,6 +924,8 @@ async function details(input) {
       }, 'danger'));
     controls.append(button('Refresh details', () => details(r), 'link'));
     body.append(controls);
+    workspaceSections(r, data);
+    manualQASection(r, data);
     const review = data.latestReview ?? reviewFromLogs(data.logs, d);
     if (review) body.append(reviewOverview(review, true));
     if (d.deferredVerification?.length) {

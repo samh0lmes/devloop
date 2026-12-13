@@ -440,3 +440,24 @@ dialog {
 [hidden] {
   display: none !important;
 }
+
+.card { cursor: pointer; }
+.card-title {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
+.workspace-meta { margin: 6px 0; overflow-wrap: anywhere; }
+.workspace-section .context { overflow-wrap: anywhere; }
+.workspace-images {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  margin: 12px 0;
+}
+.workspace-images figure { margin: 0; }
+.workspace-images img { width: 100%; border: 1px solid #dfe3df; border-radius: 8px; }
+.workspace-images figcaption { font-size: 0.85em; }

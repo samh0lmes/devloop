@@ -315,7 +315,8 @@ export async function checkCI(
     'Workflow wait exceeded the run deadline. Retry ci with additional time to continue watching.',
   );
 }
-export async function handoff(r: Run, s: AbortSignal) {
+export async function handoff(r: Run, s: AbortSignal, hold = false) {
+  if (hold || r.manualApproval) await clean(r, s);
   await identity(r, s);
   let pr = await currentPR(r, s);
   if (
@@ -353,6 +354,10 @@ export async function handoff(r: Run, s: AbortSignal) {
     throw new Human('Browser QA is unverified for this revision. Handoff withheld.');
   if (r.checks?.some(({ status }) => status === 'blocked'))
     throw new Human('Configured verification is blocked for this revision. Handoff withheld.');
+  if (hold) {
+    if (!pr.isDraft) throw new Human('Move the PR back to draft before continuing manual QA.');
+    return;
+  }
   pr = await currentPR(r, s);
   if (pr.isDraft)
     await gh(

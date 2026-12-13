@@ -60,6 +60,7 @@ export const review = z.strictObject({
 });
 export const implementation = z.strictObject({
   summary: z.string().min(1),
+  commitMessage: z.string().trim().min(1).max(120).nullish(),
   humanInput: humanQuestion.nullable().optional(),
   decisions: z.array(z.string()),
   limitations: z.array(z.string()),
@@ -78,7 +79,7 @@ export function resultContract(role: WorkerRole) {
   if (role === 'review') return review.required().extend({
     prSummary: review.shape.prSummary, manualQA: review.shape.manualQA,
   });
-  return implementation.required();
+  return implementation.required().extend({ commitMessage: implementation.shape.commitMessage });
 }
 export class Human extends Error {}
 export class Unresolved extends Human {}

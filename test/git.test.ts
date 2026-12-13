@@ -100,8 +100,12 @@ test('snapshot recovery adopts only its own commit and never touches primary che
     work(r),
     r.base,
   ]);
+  r.ticket = { identifier: r.key, title: 'Add an exhibit status filter', description: '', url: '',
+    labels: [], comments: [], links: [] };
+  r.summary = { summary: 'Support filtering by exhibit status.', decisions: [], limitations: [] };
   writeFileSync(join(work(r), 'file'), 'new');
   await snapshot(r, signal);
+  assert.equal(await git(['log', '-1', '--format=%s'], signal, work(r)), 'DEMO-5: Add an exhibit status filter');
   const newSha = r.head;
   r.head = r.base;
   await snapshot(r, signal);
@@ -112,6 +116,35 @@ test('snapshot recovery adopts only its own commit and never touches primary che
     await git(['branch', '--show-current'], signal, primary),
     'main',
   );
+  r.turns += 2;
+  r.summary = { summary: 'Updated the filter.', commitMessage: 'Keep archived exhibits out of active results',
+    decisions: [], limitations: [] };
+  writeFileSync(join(work(r), 'file'), 'second revision');
+  await snapshot(r, signal);
+  assert.equal(await git(['log', '-1', '--format=%s'], signal, work(r)), 'Keep archived exhibits out of active results');
+  const fixed = r.head;
+  r.head = newSha;
+  await snapshot(r, signal);
+  assert.equal(r.head, fixed);
+
+  r.turns += 2;
+  const commitFixture = (msg: string) => git(
+    ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@test.invalid', 'commit', '-m', msg],
+    signal, work(r),
+  );
+  writeFileSync(join(work(r), 'file'), 'legacy revision');
+  await git(['add', 'file'], signal, work(r));
+  const legacy = 'Devloop ' + r.key + ' snapshot ' + r.turns;
+  await commitFixture(legacy);
+  await snapshot(r, signal);
+  const legacySha = r.head;
+  assert.equal(await git(['log', '-1', '--format=%s'], signal, work(r)), legacy);
+
+  writeFileSync(join(work(r), 'file'), 'foreign revision');
+  await git(['add', 'file'], signal, work(r));
+  await commitFixture('Foreign worktree change');
+  await assert.rejects(() => snapshot(r, signal), /Unexpected commit during snapshot recovery/);
+  await git(['reset', '--hard', legacySha!], signal, work(r));
   writeFileSync(join(work(r), 'untracked'), 'dirty');
   await assert.rejects(() => clean(r, signal), /changed/);
   writeFileSync(join(work(r), '.git'), 'gitdir: /wrong');

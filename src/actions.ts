@@ -124,7 +124,7 @@ async function agentPrompt(
       requests,
       browserInstructions,
       decisionContext(r, r.implementationDecisionCount ?? 0),
-      'Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket.',
+      'Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
       r.feedback,
       evidence && 'Read ' + join(r.dir, 'ticket-context', 'browser-evidence.json') + ' for the full scenario report.',
     ]
@@ -144,7 +144,7 @@ async function agentPrompt(
   ];
   if (role === 'implementation') {
     context.push(
-      'Implement this ticket. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree.',
+      'Implement this ticket. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
     if (r.p.browser?.flows.length)
       context.push(
@@ -296,6 +296,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         role, model, cwd: role === 'ticket' ? r.dir : work(r), prompt, signal,
         timeout: Math.max(1, Math.min(r.limits.commandSeconds * 1000, r.deadline - Date.now())),
         session: activeSession, maxTurns,
+        image: role === 'implementation' && !claude ? r.feedbackImage : undefined,
         schema: role === 'ticket' ? ticketContextSchema : resultContract(role as 'implementation' | 'review' | 'qa'),
         linearMcp: role === 'ticket' ? (r.p.linear.mcp ?? 'linear') : undefined,
         onSession(id) {
@@ -403,6 +404,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           else r.session = id;
         },
       )).value);
+      delete r.feedbackImage;
       r.implementationDecisionCount = r.decisions?.length ?? 0;
     },
     snapshot: () => snapshot(r, s),
@@ -419,6 +421,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       return v;
     },
     checks: () => verification(async () => {
+      r.phase = 'tests';
+      db.save(r, 'verification_phase', { phase: r.phase });
       await clean(r, s);
       const result: Check[] = [];
       const enabled = new Set(independentChecks().map(({ name }) => name));
@@ -489,6 +493,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         const flows = browser.flows.map((cmd) =>
           cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
         );
+        r.phase = 'browser';
+        db.save(r, 'verification_phase', { phase: r.phase });
         mkdirSync(screenshots, { mode: 0o700 });
         let qa;
         try {
@@ -576,7 +582,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       return result;
     }),
     ci: () => checkCI(r, db, s),
-    handoff: () => handoff(r, s),
+    handoff: (hold?: boolean) => handoff(r, s, hold),
     draft: () => publishDraft(r, s),
     publish: () => publish(r, s),
     recover: () => sweep(r),

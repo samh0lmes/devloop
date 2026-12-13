@@ -20,6 +20,10 @@ export function controlVersion(r: Run) {
         r.decisions?.length,
         r.limits,
         r.reason,
+        r.workspace,
+        r.workspaceError,
+        r.workspaceAgentPid,
+        r.manualApproval,
       ]),
     )
     .digest('hex');
@@ -56,6 +60,8 @@ export function show(r: Run, db: Store) {
     models: r.models,
     reason: r.reason,
     implementationSummary: r.summary,
+    manualChecklist: r.review?.manualQA ?? r.review?.humanQA ?? [],
+    manualApproval: r.manualApproval,
     deferredVerification: outstandingVerification(r),
     verificationArtifacts: r.qaArtifacts?.head === r.head ? r.qaArtifacts?.directory : undefined,
     checks: r.checks?.map(({ name, exit, status }) => ({ name, exit, status })),

@@ -89,6 +89,7 @@ export interface Run {
   reviewThread?: { id: string; turn: number; head: string };
   status:
     | 'awaiting_human_input'
+    | 'awaiting_manual_qa'
     | 'ready'
     | 'running'
     | 'paused'
@@ -116,6 +117,14 @@ export interface Run {
   retries: number;
   inflight: boolean;
   reason: string;
+  manualApproval?: string;
+  manualFeedback?: boolean;
+  feedbackImage?: string;
+  workspace?: { port: number; head: string; started: number };
+  workspaceError?: string;
+  workspaceAgentPid?: number;
+  phase?: 'tests' | 'browser';
+  stageStarted?: number;
   publishedHead?: string;
   ci?: {
     head: string;

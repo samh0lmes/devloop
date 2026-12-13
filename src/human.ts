@@ -19,14 +19,15 @@ export function recordResponse(
   text: string,
   requestEdits = false,
 ) {
-  if (!['awaiting_human_input', 'paused', 'blocked'].includes(r.status))
+  if (!['awaiting_human_input', 'awaiting_manual_qa', 'paused', 'blocked'].includes(r.status))
     throw Error('Responses require a waiting, paused or blocked run.');
+  if (r.status === 'awaiting_manual_qa' && !requestEdits) throw Error('Submit manual QA feedback as implementation edits.');
   const response = text.trim();
   if (!response || response.length > 16000)
     throw Error('Provide 1–16000 characters of instructions.');
   if (
     requestEdits &&
-    (!r.session ||
+    ((!r.session && r.status !== 'awaiting_manual_qa') ||
       ![
         'implement',
         'review',
@@ -49,8 +50,13 @@ export function recordResponse(
     head: r.head,
   };
   (r.decisions ??= []).push(entry);
+  if (r.status === 'awaiting_manual_qa') {
+    r.manualFeedback = true;
+    r.status = 'paused';
+    delete r.manualApproval;
+  }
   if (requestEdits && r.stage !== 'implement') {
-    r.remediating = true;
+    r.remediating = !r.manualFeedback;
     r.stage = 'implement';
     r.approval = undefined;
     r.verified = undefined;

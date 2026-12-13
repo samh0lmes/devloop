@@ -212,9 +212,16 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
     case 'teardown':
       await a.teardown();
       return r.pr ? 'handoff' : 'publish';
-    case 'handoff':
-      await a.handoff();
+    case 'handoff': {
+      const hold = (r.p.manualQA ?? !!r.p.development) && r.manualApproval !== r.head;
+      await a.handoff(hold);
+      if (hold) {
+        r.status = 'awaiting_manual_qa';
+        r.reason = 'Review the tested revision before marking the PR ready.';
+        return 'handoff';
+      }
       return 'done';
+    }
     case 'done':
       return 'done';
     default:
@@ -251,6 +258,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
   if (
     r.pendingInput ||
     r.status === 'awaiting_human_input' ||
+    r.status === 'awaiting_manual_qa' ||
     r.status === 'done' ||
     r.status === 'cancelled' ||
     r.status === 'blocked'
@@ -264,6 +272,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
   r.status = 'running';
   delete r.failureKind;
   r.reason = '';
+  r.stageStarted = activated;
   try {
     if (db.cancelled(r.key)) throw Error('Interrupted');
     if (interrupted) await a.recover();
@@ -295,6 +304,9 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
         if (r.pendingInput) return;
         r.stage = next;
         r.inflight = false;
+        delete r.phase;
+        r.stageStarted = Date.now();
+        if ((r.status as Run['status']) === 'awaiting_manual_qa') return;
         db.save(r, 'completed_stage', { previous: before, head: r.head });
       } catch (e) {
         if (
@@ -352,6 +364,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
       r.activeMs = (r.activeMs ?? 0) + Math.max(0, Date.now() - r.clockAt);
       delete r.clockAt;
     }
+    delete r.phase;
     if (db.cancelled(r.key)) db.finishCancellation(r);
     else if (!db.save(r, r.status, {
       reason: r.reason,

@@ -34,10 +34,10 @@ const block: Review = {
     },
   ],
 };
-function fixture(t: any) {
+function fixture(t: any, key = 'DEMO-1') {
   const path = root(),
     db = new Store(join(path, 'demo')),
-    r = newRun(path, 'demo', 'DEMO-1', p, models, cfg.limits);
+    r = newRun(path, 'demo', key, p, models, cfg.limits);
   const calls: string[] = [];
   const a = {
     async preflight() {},
@@ -660,4 +660,36 @@ test('an agreed implementation prerequisite reports the work still needed instea
   assert.equal(f.r.pendingInput, undefined);
   assert.match(f.r.reason, /DEMO-2 refund schema/);
   assert.match(f.r.reason, /Use the updated base branch/);
+});
+
+test('manual QA feedback can run while a second ticket keeps its own execution checkpoint', async (t) => {
+  const first = fixture(t, 'DEMO-42');
+  const second = fixture(t, 'DEMO-43');
+  first.r.p = { ...first.r.p, manualQA: true };
+  second.r.p = { ...second.r.p, manualQA: true };
+  let enter!: () => void;
+  let release!: () => void;
+  const secondEntered = new Promise<void>((resolve) => { enter = resolve; });
+  const secondRelease = new Promise<void>((resolve) => { release = resolve; });
+  second.a.implement = async () => {
+    enter();
+    await secondRelease;
+  };
+  const background = second.run();
+  try {
+    await secondEntered;
+    await first.run();
+    const reviewed = first.r.head;
+    assert.equal(first.r.status, 'awaiting_manual_qa');
+    assert.equal(second.db.load(second.r.key)?.status, 'running');
+    recordResponse(first.r, first.db, 'Display the loan date in the exhibit details.', true);
+    await first.run();
+    assert.equal(first.r.status, 'awaiting_manual_qa');
+    assert.notEqual(first.r.head, reviewed);
+    assert.equal(second.db.load(second.r.key)?.stage, 'implement');
+  } finally {
+    release();
+    await background;
+  }
+  assert.equal(second.r.status, 'awaiting_manual_qa');
 });

@@ -301,6 +301,65 @@ HEAD request with the correct image content type. Devloop reports capture or
 publication problems in the PR and retains the private browser records. Keep
 publisher credentials in the local credential store.
 
+## Workspaces and manual QA
+
+Click a run card to open its workspace. Open its exact worktree in VS Code
+or a terminal, copy the path, or open its PR. **Resume Agent** opens a native
+Codex or Claude Code CLI session with the saved conversation when the local
+transcript is available in the current CLI profile. Interactive CLI usage is
+managed by that CLI. Feedback submitted through Devloop stays in the run's
+usage ledger. While Devloop has the editing lock, the card shows which stage
+is active and the run's editing actions are unavailable.
+
+Set `manualQA: true` in the private project profile to require manual approval
+after automated checks. A configured `development` environment also enables
+manual QA by default. After verification, the draft waits at **Awaiting
+manual QA**. Inspect the running app, recorded evidence, screenshots, and the
+manual checklist. **Send feedback & resume** reuses the run's branch, draft,
+and implementation session when available. It stops the preview before
+giving the agent the worktree, then repeats verification on the next commit.
+Start the preview again when you want to review that revision. **Approve
+revision** checks that the tested commit still matches the worktree and PR
+before marking the draft ready. Merge remains a separate action on GitHub.
+For Codex, you can attach one PNG or JPEG of up to 2 MB to a feedback
+message. Devloop stores it privately and sends it with that implementation
+turn. Claude feedback in the dashboard uses text. Browser screenshots are
+shown from the private run artifacts.
+
+Configure a `development` section to enable **Start environment**, **Open
+App**, **Restart environment**, and **Stop environment**. The following example
+assumes the project's start script accepts a listen address and port.
+
+```json
+{
+  "manualQA": true,
+  "development": {
+    "port": 3000,
+    "readyPath": "/health",
+    "start": ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "3000"]
+  }
+}
+```
+
+The app runs in the project image. Install its dependencies in the run
+worktree during setup. The app binds its container port and Docker allocates
+an available host port on `127.0.0.1`. The launcher supplies the resulting
+origin as `DEVLOOP_APP_URL`. Use optional `prepare` commands for builds,
+migrations, and synthetic fixtures. Add project-owned test service images
+under `services` using the same `image`, `port`, and `env` fields as
+`browser.isolated`. These services use the app container's loopback network.
+Define connection settings using `env` references to test-only values.
+Put backend processes that must share the lifecycle under the configured
+start command, for example through the project's process manager. Use
+`DEVLOOP_WORKSPACE_DIR` for mutable preview data outside the worktree.
+
+Environments start on demand and remain available when Devloop is restarted,
+as long as Docker still has their containers. A stale or stopped preview can
+be restarted from the workspace. Stop, cancellation, and deletion remove
+only the workspace's labeled containers, anonymous service volumes, and
+network. The worktree and Git branch are retained. Restart creates fresh
+test services. Automated browser QA uses a separate runtime.
+
 ## When to increase a run budget
 
 The dashboard shows a suggested next step alongside the limit that stopped the
