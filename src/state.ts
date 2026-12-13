@@ -121,6 +121,9 @@ export interface Run {
   reviewerRequested?: string;
   assignedTo?: string;
   branch: string;
+  checkout?: string;
+  priorReviewRounds?: number;
+  reviewAfterSetup?: boolean;
   dir: string;
   ticket?: Ticket;
   task?: string;

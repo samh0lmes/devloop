@@ -13,7 +13,6 @@ const following: Partial<Record<Stage, Stage>> = {
   preflight: 'fetch',
   fetch: 'prepare',
   prepare: 'setup',
-  setup: 'implement',
   implement: 'snapshot',
 };
 function fix(r: Run, feedback: string) {
@@ -80,6 +79,12 @@ function applyReview(r: Run): Stage {
 }
 async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
   switch (r.stage) {
+    case 'setup': {
+      await a.setup();
+      const next = r.reviewAfterSetup ? 'review' : 'implement';
+      delete r.reviewAfterSetup;
+      return next;
+    }
     case 'snapshot': {
       const prior = r.head;
       await a.snapshot();
@@ -104,7 +109,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
     case 'implement':
     case 'review': {
       const history = db.completedReviews(r);
-      r.rounds = history.length;
+      r.rounds = (r.priorReviewRounds ?? 0) + history.length;
       const decisionCount = r.decisions?.length ?? 0;
       const pendingReview = r.stage === 'review' ? db.stageResult<{
         result: Review; decisionCount: number;

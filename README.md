@@ -170,6 +170,12 @@ Agents run locally in dedicated worktrees. Codex uses its native workspace-write
 
 Browser QA runs the configured scripts and requires scenario evidence. An optional QA agent assesses the recorded observations in a separate read-only session. Use `--scripted-qa` to keep the default scripted-only behavior. Run budgets preserve per-response usage from the local Codex rollout and streamed Claude output.
 
+## Rebase a stopped run
+
+Use `devloop rebase DEMO-123 --project demo` when the target branch has advanced and the run has yet to publish a branch or PR. Devloop rebases the saved commits and current edits in a separate worktree. It keeps the previous worktree and switches the run to the new one after the rebase succeeds. If Git reports conflicts, the error shows where to inspect the candidate. The saved run keeps its previous checkpoint.
+
+If you already have a conflict-resolved patch containing the entire ticket diff against the current target branch, pass it with `--patch FILE --patch-base FULL-SHA`. Resume the run after rebasing to rerun setup, independent review, and verification. Decisions, history, and accumulated usage carry forward.
+
 ## Concurrency and verification
 
 Set `concurrency` in the private config. The default is 2 active workers across projects in an installation. At capacity, a start or resume returns an error and can be retried when a slot is free. Each run has its own Git repository, worktree, branch, container name, sessions, usage and state. A worker exclusively owns its ticket, and another profile for the same GitHub repository cannot execute that ticket simultaneously.

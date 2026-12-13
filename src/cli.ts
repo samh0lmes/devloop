@@ -25,6 +25,7 @@ import { recordResponse } from './human.ts';
 import { recoverRepeatedDeferral } from './decisions.ts';
 import { Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
+import { rebaseRun } from './rebase.ts';
 import { sweep } from './container.ts';
 import { reconcile, threshold } from './usage.ts';
 import { execute } from './engine.ts';
@@ -45,6 +46,7 @@ devloop run --project NAME --task "Describe the work" [--provider codex|claude]
 devloop run TICKET [--project NAME] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
 devloop status [TICKET] [--project NAME]
 devloop usage|logs|resume|cancel TICKET [--project NAME]
+devloop rebase TICKET [--project NAME] [--patch FILE --patch-base SHA]
 devloop delete TICKET --confirm [--project NAME]
 devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
 devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--extend-minutes N]
@@ -120,6 +122,8 @@ async function main() {
       'linear-ticket': { type: 'string' },
       task: { type: 'string' },
       'token-budget': { type: 'string' },
+      patch: { type: 'string' },
+      'patch-base': { type: 'string' },
       foreground: { type: 'boolean' },
       help: { type: 'boolean' },
     },
@@ -165,9 +169,13 @@ async function main() {
       'delete',
       'resume',
       'retry',
+      'rebase',
     ].includes(cmd)
   )
     throw Error(usage);
+  if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
+    (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
+    throw Error('--patch FILE and --patch-base FULL-SHA must be used together with rebase');
   if (v.resume && cmd !== 'respond') throw Error('--resume requires respond');
   if (v.confirm && cmd !== 'delete') throw Error('--confirm requires delete');
   if (cmd === 'respond' && v.stage && v.stage !== 'implement')
@@ -430,6 +438,18 @@ async function main() {
       assertRunPaths(db.path, r);
       if (v['if-version'] && controlVersion(r) !== v['if-version'])
         throw Error('Run changed. Refresh and try again.');
+      if (cmd === 'rebase') {
+        const leases = join(root, 'leases');
+        releaseTicket = tryLease(leases, 'github-ticket:' + r.p.github.repo.toLowerCase() + ':' + key);
+        if (!releaseTicket) throw Error('Another run owns this ticket in the GitHub repository');
+        const result = await rebaseRun(r, db, AbortSignal.timeout(180000),
+          v.patch ? { path: v.patch, base: v['patch-base']! } : undefined);
+        if (result.changed) {
+          console.log('Rebased ' + key + ' onto ' + result.base + '. Resume for fresh review and QA.');
+          console.log('Previous worktree retained at ' + result.original);
+        } else console.log('The run already uses the current base.');
+        return;
+      }
       if (cmd === 'budget') {
         if (!['paused', 'blocked', 'awaiting_human_input'].includes(r.status))
           throw Error('Pause the run before adjusting budgets.');

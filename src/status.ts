@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { work } from './git.ts';
 import { provisionalLimits } from './config.ts';
 import type { Run, Store } from './state.ts';
 import { deferredChecks } from './decisions.ts';
@@ -65,6 +65,6 @@ export function show(r: Run, db: Store) {
     ci: r.ci,
     reviewerRequested: r.reviewerRequested,
     assignedTo: r.assignedTo,
-    worktree: join(r.dir, 'work'),
+    worktree: work(r),
   };
 }
