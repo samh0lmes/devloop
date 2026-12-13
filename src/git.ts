@@ -1,9 +1,14 @@
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { existsSync, readFileSync, realpathSync, mkdirSync } from 'node:fs';
 import { command, success } from './proc.ts';
 import { Human, Infrastructure } from './contract.ts';
 import type { Run } from './state.ts';
-export const work = (r: Run) => join(r.dir, 'work');
+export function work(r: Run) {
+  const checkout = r.checkout ?? 'work';
+  if (!/^work(?:-rebase-[a-f0-9]{12})?$/.test(checkout))
+    throw new Human('Invalid run worktree directory');
+  return join(r.dir, checkout);
+}
 export const bare = (r: Run) => join(r.dir, 'repo.git');
 export function hostEnv(): NodeJS.ProcessEnv {
   return {
@@ -114,7 +119,7 @@ export async function prepare(r: Run, s: AbortSignal, saveBase?: () => void) {
 }
 export async function guard(r: Run, s: AbortSignal) {
   const marker = readFileSync(join(work(r), '.git'), 'utf8').trim();
-  if (marker !== 'gitdir: ' + join(realpathSync(bare(r)), 'worktrees', 'work'))
+  if (marker !== 'gitdir: ' + join(realpathSync(bare(r)), 'worktrees', basename(work(r))))
     throw new Human('Unexpected worktree metadata');
   const branch = await git(['symbolic-ref', '--short', 'HEAD'], s, work(r));
   if (branch !== r.branch) throw new Human('Worktree branch changed');

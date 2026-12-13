@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Run } from './state.ts';
+import { work } from './git.ts';
 
 function canonical(path: string): string {
   if (existsSync(path)) return realpathSync(path);
@@ -26,13 +27,13 @@ export function assertRunPaths(projectDir: string, r: Run) {
   if (join(canonical(dirname(r.dir)), basename(r.dir)) !== dir)
     throw Error('Run directory differs from its assigned location');
   for (const path of [projectDir, dirname(dir), dir, ...[
-    'work', 'repo.git', 'artifacts', 'sessions', 'claude-sessions', 'ticket-context',
+    basename(work(r)), 'repo.git', 'artifacts', 'sessions', 'claude-sessions', 'ticket-context',
   ].map((name) => join(dir, name))]) {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory())
       throw Error('Unsafe run path: ' + path);
   }
-  const marker = lstatSync(join(dir, 'work', '.git'), { throwIfNoEntry: false });
+  const marker = lstatSync(join(work(r), '.git'), { throwIfNoEntry: false });
   if (marker && !marker.isFile()) throw Error('Unexpected worktree metadata');
   return dir;
 }
