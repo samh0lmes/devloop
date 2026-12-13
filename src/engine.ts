@@ -105,8 +105,11 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         });
         return 'implement';
       }
-      return 'review';
+      return 'draft';
     }
+    case 'draft':
+      r.pr = await a.draft();
+      return 'review';
     case 'implement':
     case 'review': {
       const history = db.completedReviews(r);

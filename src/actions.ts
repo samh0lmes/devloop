@@ -11,7 +11,7 @@ import { withLease } from './leases.ts';
 import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
-import { identity, publish, gh, checkCI, handoff } from './github.ts';
+import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
 import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
@@ -577,6 +577,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     }),
     ci: () => checkCI(r, db, s),
     handoff: () => handoff(r, s),
+    draft: () => publishDraft(r, s),
     publish: () => publish(r, s),
     recover: () => sweep(r),
   };

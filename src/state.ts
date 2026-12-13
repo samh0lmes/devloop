@@ -21,6 +21,7 @@ export type Stage =
   | 'setup'
   | 'implement'
   | 'snapshot'
+  | 'draft'
   | 'review'
   | 'checks'
   | 'teardown'

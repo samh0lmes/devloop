@@ -134,3 +134,17 @@ test('refresh replaces generated results and retains Markdown progress and revie
   assert.match(legacy, /Legacy author notes\s*<\/details>$/);
   assert.equal(updatePRBody(r, legacy), legacy);
 });
+
+test('a new draft revision replaces stale verification and preserves the reviewer checklist', () => {
+  const r = fixture();
+  r.browserEvidence = assessBrowserEvidence(head, scenarios, scenarios.map(({ id }) =>
+    report(id, 'passed', 'Prior evidence'),
+  ).join('\n'));
+  const previous = body(r).replace('- [ ] At 375', '- [x] At 375') + '\n\nReviewer notes';
+  r.head = 'd'.repeat(40);
+  const current = updatePRBody(r, previous, true);
+  assert.match(current, /Draft revision .+ Independent review and verification are pending/);
+  assert.match(current, /\[x\] At 375[\s\S]*Reviewer notes/);
+  assert.doesNotMatch(current, /Prior evidence|Tested revision|All required browser scenarios passed/);
+  assert.doesNotMatch(current, new RegExp(head));
+});

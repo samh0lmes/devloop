@@ -53,16 +53,22 @@ function commandLabel(argv: string[]) {
   return ' (' + '`' + excerpt.replaceAll('`', 'ꞌ').replace(/[\r\n]/g, ' ') + '`' + ')';
 }
 
-function sections(r: Run) {
+function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
   const put = (key: string, title: string, content: string) => entries.set(key, '## ' + title + '\n\n' + content);
   const ticket = link(r.ticket?.url);
-  const proposed = r.review?.prSummary;
+  const proposed = earlyDraft ? undefined : r.review?.prSummary;
   const summary = proposed?.length ? proposed : [r.ticket?.title ?? r.summary?.summary ?? r.key];
   put('summary', 'Summary', [
     ticket ? '[' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' : line(r.ticket?.title ?? r.key),
     list(summary.slice(0, 4).map((item) => line(item))),
   ].join('\n\n'));
+
+  if (earlyDraft) {
+    put('verification', 'Verification',
+      'Draft revision `' + line(r.head ?? '') + '`. Independent review and verification are pending.');
+    return entries;
+  }
 
   const evidence = browserQA(r);
   const browserPassed = browserQAPassed(r);
@@ -153,9 +159,9 @@ function sections(r: Run) {
 const section = (key: string, content: string) =>
   '<!-- devloop-section:' + key + ':' + hash(content) + ' -->\n' + content + '\n<!-- /devloop-section:' + key + ' -->';
 
-export function body(r: Run) {
+export function body(r: Run, earlyDraft = false) {
   return ['<!-- devloop-run:' + r.id + ' -->',
-    ...[...sections(r)].map(([key, value]) => section(key, value)),
+    ...[...sections(r, earlyDraft)].map(([key, value]) => section(key, value)),
   ].join('\n\n');
 }
 
@@ -178,14 +184,14 @@ function updateChecklist(previous: string, next: string) {
   return [...kept, ...nextItems.values()].join('\n').trimEnd();
 }
 
-export function updatePRBody(r: Run, existing: string) {
-  const generated = sections(r);
+export function updatePRBody(r: Run, existing: string, earlyDraft = false) {
+  const generated = sections(r, earlyDraft);
   const blocks = /<!-- devloop-section:([a-z]+):([\da-f]+) -->\n([\s\S]*?)\n<!-- \/devloop-section:\1 -->/g;
   const matches = [...existing.matchAll(blocks)];
   if (!matches.length) {
     const marker = '<!-- devloop-run:' + r.id + ' -->';
     const previous = existing.replace(marker, '').trim();
-    return body(r) + (previous ? '\n\n<details>\n<summary>Previous PR description</summary>\n\n' + previous + '\n\n</details>' : '');
+    return body(r, earlyDraft) + (previous ? '\n\n<details>\n<summary>Previous PR description</summary>\n\n' + previous + '\n\n</details>' : '');
   }
   const order = [...generated.keys()];
   return existing.replace(blocks, (block, key: string, checksum: string, previous: string) => {
@@ -198,10 +204,11 @@ export function updatePRBody(r: Run, existing: string) {
       generated.delete(name);
       return section(name, content) + '\n\n';
     }).join('');
-    if (key === 'manual') {
+    if (key === 'manual' && !earlyDraft) {
       const checklist = updateChecklist(previous, next ?? '');
       return prefix + (next || checklist !== '## Manual QA checklist' ? section(key, checklist) : '');
     }
+    if (key === 'manual') return prefix + block;
     return prefix + (hash(previous) === checksum ? next ? section(key, next) : '' : block);
   }).trimEnd() + (generated.size ? '\n\n' + [...generated].map(([key, value]) => section(key, value)).join('\n\n') : '');
 }

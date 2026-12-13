@@ -29,7 +29,7 @@ export async function rebaseRun(r: Run, db: Store, signal: AbortSignal, patch?: 
   if (!['paused', 'blocked', 'ready'].includes(r.status) || r.pendingInput || db.cancelled(r.key))
     throw new Human('Rebase requires a stopped run without a pending decision.');
   if (!r.base || !r.head || r.pr || r.publishedHead ||
-    !['setup', 'implement', 'snapshot', 'review', 'checks', 'publish'].includes(r.stage))
+    !['setup', 'implement', 'snapshot', 'draft', 'review', 'checks', 'publish'].includes(r.stage))
     throw new Human('Rebase requires a prepared run that has not published a branch or PR.');
   await guard(r, signal);
   const original = work(r);

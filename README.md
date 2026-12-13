@@ -246,6 +246,13 @@ configured separately from `checkEnv`, which supplies ordinary checks.
 
 ### Pull request review and screenshots
 
+Devloop opens a draft PR after the first implementation commit and pushes
+each later implementation commit to that same draft before independent review.
+GitHub may run your repository’s push or pull request workflows as those commits
+arrive. Devloop dispatches its configured workflow after review and local
+verification pass. It marks the draft ready only after the required checks
+pass for the current commit. A cancelled or paused run can leave a draft open.
+
 Devloop updates its generated PR sections when it verifies a new revision.
 The manual checklist is editable in GitHub. Keep its HTML markers when
 editing an item so Devloop can carry the edit and checkbox state forward.

@@ -31,6 +31,7 @@ export function recordResponse(
         'implement',
         'review',
         'snapshot',
+        'draft',
         'checks',
         'publish',
         'ci',
