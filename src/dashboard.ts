@@ -6,7 +6,7 @@ import {
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -24,7 +24,9 @@ import {
 import { Store, type Run } from './state.ts';
 import { controlVersion, show } from './status.ts';
 import { privateJSON, protectProject } from './redact.ts';
+import { feedbackImageType } from './feedback-image.ts';
 import { installed } from './doctor.ts';
+import { editorCommand, executable, workspacePath, workspaceReady, workspaceURL, workspaceSession, workspaceAgentActive } from './workspace.ts';
 
 const exec = promisify(execFile);
 const files = new Map([
@@ -34,7 +36,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget']),
+  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -50,6 +52,7 @@ const control = z.strictObject({
   scriptedQA: z.boolean().optional(),
   confirmed: z.boolean().optional(),
   response: z.string().trim().min(1).max(16000).optional(),
+  image: z.string().max(2_666_668).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
   resume: z.boolean().optional(),
   edits: z.boolean().optional(),
   limits: z.record(z.string(), z.number().int().nonnegative()).optional(),
@@ -112,7 +115,7 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   };
 }
 function summary(r: Run, db: Store) {
-  const review = ['paused', 'blocked', 'awaiting_human_input'].includes(r.status)
+  const review = ['paused', 'blocked', 'awaiting_human_input', 'awaiting_manual_qa'].includes(r.status)
     ? latestReview(r, db)
     : undefined;
   return {
@@ -123,6 +126,13 @@ function summary(r: Run, db: Store) {
     stage: r.stage,
     head: r.head,
     started: r.started,
+    elapsedMs: (r.activeMs ?? 0) + (r.clockAt ? Math.max(0, Date.now() - r.clockAt) : 0),
+    branch: r.base ? r.branch : undefined,
+    phase: r.phase,
+    workspaceAgent: workspaceAgentActive(r),
+    manualFeedback: r.manualFeedback,
+    manualApproval: r.manualApproval,
+    environment: r.workspace ? 'Started' : r.workspaceError ? 'Setup failed' : r.p.development ? 'Stopped' : undefined,
     question: r.pendingInput,
     reason: r.reason,
     kind: r.failureKind,
@@ -172,7 +182,7 @@ async function readBody(req: IncomingMessage) {
   let bytes = 0;
   for await (const part of req) {
     bytes += part.length;
-    if (bytes > 100000) throw Error('Request too large');
+    if (bytes > 2_800_000) throw Error('Request too large');
     parts.push(part);
   }
   return control.parse(JSON.parse(Buffer.concat(parts).toString()));
@@ -242,6 +252,36 @@ export function dashboardServer(root: string) {
           runs,
         });
       }
+      if (req.method === 'GET' && url.pathname === '/api/workspace-image') {
+        const key = ticketKey.parse(url.searchParams.get('ticket'));
+        const [name] = selectProject(config(), key, safeName.parse(url.searchParams.get('project')));
+        const filename = url.searchParams.get('file') ?? '';
+        const type = /\.png$/i.test(filename) ? 'image/png' : /\.webp$/i.test(filename) ? 'image/webp' : 'image/jpeg';
+        const image = readStore(root, name, (db) => {
+          const r = db.load(key);
+          const qa = r?.qaArtifacts;
+          if (!r || !qa || qa.head !== r.head || !/^[\w.-]+\.(png|webp|jpe?g)$/i.test(filename))
+            throw Error('Screenshot unavailable.');
+          const item = qa.images.find(({ file }) => file === filename);
+          const runDir = join(root, name, 'runs', r.id);
+          if (!item || r.dir !== runDir || !/^[a-f0-9-]{36}$/i.test(r.id))
+            throw Error('Screenshot unavailable.');
+          const expected = join(runDir, 'artifacts', 'qa-');
+          const dir = realpathSync(join(qa.directory, 'screenshots'));
+          if (!dir.startsWith(expected) || !dir.slice(expected.length).match(/^[\w-]+\/screenshots$/))
+            throw Error('Screenshot unavailable.');
+          const path = join(dir, filename);
+          const stat = lstatSync(path);
+          if (!stat.isFile() || stat.size > 10_000_000) throw Error('Screenshot unavailable.');
+          const bytes = readFileSync(path);
+          if (createHash('sha256').update(bytes).digest('hex') !== item.digest)
+            throw Error('Screenshot changed after capture.');
+          return bytes;
+        });
+        res.writeHead(200, { 'Content-Type': type });
+        res.end(image);
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/detail') {
         const cfg = config(),
           key = ticketKey.parse(url.searchParams.get('ticket'));
@@ -255,10 +295,7 @@ export function dashboardServer(root: string) {
         );
         if (!Number.isSafeInteger(before) || before < 1)
           throw Error('Invalid log cursor');
-        return json(
-          res,
-          200,
-          readStore(root, name, (db) => {
+        const snapshot = readStore(root, name, (db) => {
             const r = db.load(key);
             if (!r) throw Error('Run missing');
             const logs = db.db
@@ -269,13 +306,30 @@ export function dashboardServer(root: string) {
             const more = logs.length > 50;
             if (more) logs.pop();
             return {
-              detail: show(r, db),
+              run: r, detail: show(r, db),
               latestReview: latestReview(r, db),
               logs,
               older: more ? logs.at(-1)?.n : null,
             };
-          }),
-        );
+        });
+        const { run, ...data } = snapshot;
+        let worktree: string | undefined;
+        try { worktree = workspacePath(run, join(root, name)); } catch { /* A missing worktree disables workspace actions. */ }
+        let session = false;
+        try { workspaceSession(run); session = true; } catch { /* The configured CLI may lack the saved transcript. */ }
+        const available = !!worktree && !workspaceAgentActive(run) && !['running', 'ready', 'cancelled'].includes(run.status);
+        const healthy = !!run.workspace && await workspaceReady(run);
+        return json(res, 200, { ...data, workspace: {
+          path: worktree,
+          editable: available,
+          editor: !!editorCommand(),
+          terminal: process.platform === 'darwin' || executable('x-terminal-emulator') || executable('xterm'),
+          session,
+          development: !!(run.p.development ?? cfg.projects[name].development),
+          environment: healthy ? 'Running' : run.workspace ? 'Unavailable' : run.workspaceError ? 'Setup failed' : 'Stopped',
+          url: healthy ? workspaceURL(run) : undefined,
+          error: run.workspaceError,
+        }, images: run.qaArtifacts?.head === run.head ? run.qaArtifacts?.images.map(({ file, label }) => ({ file, label })) : [] });
       }
       if (req.method !== 'POST' || url.pathname !== '/api/control')
         return json(res, 404, { error: 'Unknown route' });
@@ -331,7 +385,18 @@ export function dashboardServer(root: string) {
       else args.push('--', b.ticket!);
       if (b.action === 'respond') args.push(b.response!);
       let stdout: string;
+      let upload: string | undefined;
       try {
+        if (b.image) {
+          if (b.action !== 'respond' || !b.edits || !b.resume || !b.ticket)
+            throw Error('An image can only accompany manual QA feedback.');
+          const bytes = Buffer.from(b.image, 'base64');
+          const extension = feedbackImageType(bytes);
+          upload = mkdtempSync(join(root, '.feedback-upload-'));
+          const image = join(upload, 'attachment.' + extension);
+          writeFileSync(image, bytes, { mode: 0o600, flag: 'wx' });
+          args.unshift('--feedback-image', image);
+        }
         ({ stdout } = await exec(
           process.execPath,
           [
@@ -350,6 +415,8 @@ export function dashboardServer(root: string) {
             .trim()
             .slice(-4000),
         );
+      } finally {
+        if (upload) rmSync(upload, { recursive: true, force: true });
       }
       json(res, 200, { message: stdout.trim() });
     } catch (error) {

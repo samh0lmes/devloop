@@ -27,7 +27,7 @@ export function assertRunPaths(projectDir: string, r: Run) {
   if (join(canonical(dirname(r.dir)), basename(r.dir)) !== dir)
     throw Error('Run directory differs from its assigned location');
   for (const path of [projectDir, dirname(dir), dir, ...[
-    basename(work(r)), 'repo.git', 'artifacts', 'sessions', 'claude-sessions', 'ticket-context',
+    basename(work(r)), 'repo.git', 'artifacts', 'sessions', 'claude-sessions', 'ticket-context', 'feedback-images',
   ].map((name) => join(dir, name))]) {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory())
@@ -48,7 +48,7 @@ function containsGit(path: string): boolean {
 
 export function removeTemporaryRunFiles(dir: string) {
   const retained: string[] = [];
-  for (const name of ['sessions', 'claude-sessions', 'ticket-context', 'artifacts', 'human-decisions.json']) {
+  for (const name of ['sessions', 'claude-sessions', 'ticket-context', 'feedback-images', 'artifacts', 'workspace', 'human-decisions.json']) {
     const path = join(dir, name);
     if (containsGit(path)) retained.push(name);
     else rmSync(path, { recursive: true, force: true });

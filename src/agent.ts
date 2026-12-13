@@ -22,6 +22,7 @@ export type AgentRequest = {
   signal: AbortSignal;
   timeout: number;
   session?: string;
+  image?: string;
   maxTurns?: number;
   linearMcp?: string;
 } & Events;
@@ -139,7 +140,8 @@ async function codexArgs(r: AgentRequest, schema: string) {
     '--output-schema', schema,
     ...(r.model.model !== 'default' ? ['--model', r.model.model] : []),
     ...(r.model.effort ? ['-c', 'model_reasoning_effort=' + r.model.effort] : []),
-    ...(r.session ? ['resume', r.session] : []), '-',
+    ...(r.session ? ['resume', r.session] : []),
+    ...(r.image ? ['--image', r.image] : []), '-',
   ];
 }
 

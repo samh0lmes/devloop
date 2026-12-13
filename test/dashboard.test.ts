@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  mkdtempSync,
+  mkdtempSync, mkdirSync, realpathSync,
   writeFileSync,
   readFileSync,
   rmSync,
@@ -17,7 +17,7 @@ import { newRun, Store } from '../src/state.ts';
 import { awaitInput } from '../src/human.ts';
 
 async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'devloop-ui-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'devloop-ui-')));
   const config = JSON.parse(
     readFileSync(
       new URL('../examples/config.example.json', import.meta.url),
@@ -510,3 +510,51 @@ test(
     }
   },
 );
+
+test('manual QA card opens workspace details and submits scoped feedback', {
+  skip: !process.env.DEVLOOP_TEST_CHROMIUM,
+}, async () => {
+  const f = await fixture();
+  const browser = await chromium.launch({ executablePath: process.env.DEVLOOP_TEST_CHROMIUM });
+  try {
+    const r = f.r;
+    delete r.pendingInput;
+    r.status = 'awaiting_manual_qa';
+    r.stage = 'handoff';
+    r.pr = 'https://github.com/example-org/example-app/pull/42';
+    r.review = { summary: 'Reviewed.', findings: [], humanQA: ['Open the loaned exhibit page.'] };
+    r.p.development = { port: 3000, readyPath: '/health', start: ['node', 'server.js'] };
+    const path = join(r.dir, 'work');
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, '.git'), 'private fixture metadata');
+    f.db.save(r, 'awaiting_manual_qa');
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    let sent: Record<string, unknown> | undefined;
+    await page.route('**/api/control', async (route) => {
+      sent = route.request().postDataJSON();
+      await route.fulfill({ json: { message: 'Feedback queued.' } });
+    });
+    await page.goto(f.url);
+    await page.getByText('Awaiting manual QA', { exact: true }).waitFor();
+    await page.locator('#attention').getByText('Museum exhibit inventory', { exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('heading', { name: 'Workspace' }).waitFor();
+    await dialog.getByText(path, { exact: false }).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Open App' }).isDisabled(), true);
+    assert.equal(await dialog.getByRole('button', { name: 'Start environment' }).isEnabled(), true);
+    await dialog.getByText('Open the loaned exhibit page.', { exact: true }).waitFor();
+    await dialog.getByLabel('Implementation feedback').fill('Show the loan date.');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBKsAAAAASUVORK5CYII=', 'base64');
+    await dialog.getByLabel('Attach a screenshot for Codex', { exact: false }).setInputFiles({
+      name: 'test.png', mimeType: 'image/png', buffer: image,
+    });
+    await dialog.getByRole('button', { name: 'Send feedback & resume' }).click();
+    await page.getByText('Feedback queued.').waitFor();
+    assert.equal(sent?.image, image.toString('base64'));
+    assert.deepEqual({ action: sent?.action, ticket: sent?.ticket, response: sent?.response, edits: sent?.edits, resume: sent?.resume },
+      { action: 'respond', ticket: r.key, response: 'Show the loan date.', edits: true, resume: true });
+  } finally {
+    await browser.close();
+    await f.close();
+  }
+});

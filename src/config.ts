@@ -147,6 +147,15 @@ export const projectSchema = z.strictObject({
       }).optional(),
     })
     .optional(),
+  manualQA: z.boolean().optional(),
+  development: z.strictObject({
+    port: z.int().min(1024).max(65535),
+    readyPath: z.string().regex(/^\/(?!\/)[^?#]*$/).default('/'),
+    services: isolatedBrowser.shape.services.optional(),
+    env: z.record(envKey, envKey).optional(),
+    prepare: z.array(argv).optional(),
+    start: argv,
+  }).optional(),
   models: modelOverrides.optional(),
   limits: limitOverrides.optional(),
 });

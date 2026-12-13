@@ -2,6 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync,
+  existsSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
@@ -13,11 +14,12 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { configSchema, example, resolveModels } from '../src/config.ts';
+import { saveFeedbackImage } from '../src/feedback-image.ts';
 import { recordResponse } from '../src/human.ts';
 import { actions } from '../src/actions.ts';
 import { execute } from '../src/engine.ts';
 import { Store, newRun } from '../src/state.ts';
-async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
+async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', manualQA = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'devloop-pilot-')));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const primary = join(dir, 'primary'),
@@ -43,7 +45,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   g(['clone', '-q', '--bare', primary, remote]);
   g(['checkout', '-q', 'main']);
   const cfg = configSchema.parse(example),
-    p = { ...cfg.projects.demo, repoPath: primary };
+    p = { ...cfg.projects.demo, repoPath: primary, manualQA };
   p.github = {
     repo: 'fixture/main',
     account: 'fixture',
@@ -182,7 +184,9 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
      url:'https://linear.app/example-workspace/issue/DEMO-1/change-value',labels:[],comments:[],incomplete:null,
      links:[{relation:'blocks',identifier:'DEMO-2',title:'Fixture dependency',description:'LINKED_BODY_ONLY',url:'local'}]};
  } else {
-   fs.appendFileSync(root+'/calls',JSON.stringify({role,session:prior,issuedSession:session,prompt})+'\\n');
+   const image=args.includes('--image')?args[args.indexOf('--image')+1]:undefined;
+   if(image&&!fs.existsSync(image))throw Error('Missing feedback attachment');
+   fs.appendFileSync(root+'/calls',JSON.stringify({role,session:prior,issuedSession:session,prompt,image})+'\\n');
    if(!isReview){
      const val=fs.readFileSync(cwd+'/value','utf8');if(!prior && val!=='0')throw Error('Started from existing work instead of main');
      fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
@@ -215,6 +219,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   });
   const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, {}), {
       ...cfg.limits,
+      reviews: manualQA ? 6 : cfg.limits.reviews,
       infraRetries: 4,
     }),
     db = new Store(join(dir, 'demo'));
@@ -250,6 +255,47 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
     assert.match(r.reason, /Browser QA is unverified/);
     assert.equal(r.browserEvidence?.scenarios[0].status, 'unverified');
     assert.equal(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).isDraft, true);
+    return;
+  }
+  if (manualQA) {
+    assert.equal(r.status, 'awaiting_manual_qa', r.reason);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).isDraft, true);
+    assert.equal(existsSync(join(dir, 'notifications')), false);
+    const head = r.head;
+    const usageBefore = r.tokens;
+    const session = r.session;
+    const branch = r.branch;
+    const oldWork = r.dir;
+    const saved = db.load(r.key)!;
+    assert.equal(saved.status, 'awaiting_manual_qa');
+    recordResponse(saved, db, 'After manual QA, increase the fixture value.', true);
+    const image = join(dir, 'qa-note.png');
+    writeFileSync(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBKsAAAAASUVORK5CYII=', 'base64'));
+    const savedImage = saveFeedbackImage(image, saved.dir);
+    saved.feedbackImage = savedImage;
+    db.save(saved, 'manual_feedback');
+    await execute(saved, actions(saved, db, sig), db, sig);
+    assert.equal(saved.status, 'awaiting_manual_qa', saved.reason);
+    assert.notEqual(saved.head, head);
+    assert.equal(saved.session, session);
+    const followups = readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').map(value => JSON.parse(value));
+    assert.ok(followups.some(call => call.image === savedImage && call.session === session));
+    assert.equal(saved.feedbackImage, undefined);
+    assert.equal(saved.branch, branch);
+    assert.equal(saved.dir, oldWork);
+    assert.equal(saved.pr, r.pr);
+    assert.equal(saved.browserEvidence?.head, saved.head);
+    assert.ok(saved.tokens > usageBefore);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).isDraft, true);
+    assert.equal(readFileSync(join(dir, 'publications'), 'utf8'), '1');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...cfg, projects: { demo: p } }), { mode: 0o600 });
+    execFileSync(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'approve', saved.key, '--project', 'demo'],
+      { env: { ...process.env, DEVLOOP_HOME: dir } });
+    const approved = db.load(saved.key)!;
+    assert.equal(approved.status, 'done', approved.reason);
+    assert.equal(approved.manualApproval, saved.head);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).isDraft, false);
+    assert.equal(readFileSync(join(dir, 'notifications'), 'utf8'), '1');
     return;
   }
   assert.equal(r.status, 'done', r.reason);
@@ -340,3 +386,6 @@ test('pilot routes a failed browser scenario from a zero-exit flow through a fix
   (t) => pilot(t, 'fail'));
 test('pilot holds a draft when a zero-exit flow supplies no scenario observation',
   (t) => pilot(t, 'missing'));
+
+test('manual QA feedback resumes the same agent, branch and draft before approval',
+  (t) => pilot(t, 'fail', true));

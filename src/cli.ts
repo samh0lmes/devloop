@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { show, controlVersion } from './status.ts';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
+  agentProvider,
   configSchema,
   effort,
   example,
@@ -23,7 +25,7 @@ import {
 import { Store, newRun } from './state.ts';
 import { recordResponse } from './human.ts';
 import { recoverRepeatedDeferral } from './decisions.ts';
-import { Infrastructure } from './contract.ts';
+import { Human, Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
 import { rebaseRun } from './rebase.ts';
 import { sweep } from './container.ts';
@@ -35,10 +37,16 @@ import { browserQAPassed } from './browser-evidence.ts';
 import { executionSlot, tryLease } from './leases.ts';
 import { assertRunPaths, privateHome, removeTemporaryRunFiles } from './local-paths.ts';
 import { privateJSON, protectProject, redact } from './redact.ts';
+import { handoff } from './github.ts';
+import { saveFeedbackImage } from './feedback-image.ts';
+import { interactiveAgent, openEditor, openTerminal, startWorkspace, stopWorkspace, workspacePath, workspaceSession } from './workspace.ts';
 process.umask(0o077);
 const usage = `devloop init [--project NAME]
 devloop ui [--port PORT] [--foreground]
 devloop pause TICKET
+devloop approve TICKET [--project NAME]
+devloop workspace-start|workspace-stop|workspace-restart TICKET [--project NAME]
+devloop open-editor|open-terminal|resume-agent TICKET [--project NAME]
 devloop budget TICKET --limit NAME=VALUE
 devloop doctor --project NAME [--linear-ticket TICKET]
 devloop doctor TICKET [--project NAME]
@@ -100,6 +108,7 @@ async function main() {
     options: {
       port: { type: 'string' },
       'if-version': { type: 'string' },
+      'feedback-image': { type: 'string' },
       limit: { type: 'string', multiple: true },
       resume: { type: 'boolean' },
       project: { type: 'string' },
@@ -156,6 +165,8 @@ async function main() {
   if (
     (cmd === 'respond' ? rest.length !== 1 : rest.length !== 0) ||
     ![
+      'approve', 'workspace-start', 'workspace-stop', 'workspace-restart',
+      'open-editor', 'open-terminal', 'resume-agent', 'workspace-agent',
       'init',
       'budget',
       'pause',
@@ -176,6 +187,8 @@ async function main() {
   if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
     (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
     throw Error('--patch FILE and --patch-base FULL-SHA must be used together with rebase');
+  if (v['feedback-image'] && !(cmd === 'respond' && v.resume && v.stage === 'implement'))
+    throw Error('Attach images only when resuming from manual QA feedback.');
   if (v.resume && cmd !== 'respond') throw Error('--resume requires respond');
   if (v.confirm && cmd !== 'delete') throw Error('--confirm requires delete');
   if (cmd === 'respond' && v.stage && v.stage !== 'implement')
@@ -373,6 +386,7 @@ async function main() {
           try {
             const latest = db.load(key)!;
             if (latest?.id === r.id && latest.status !== 'done') {
+              if (latest.workspace || existsSync(join(latest.dir, 'workspace'))) await stopWorkspace(latest);
               db.finishCancellation(latest);
               if (latest.inflight) {
                 assertRunPaths(db.path, latest);
@@ -402,6 +416,7 @@ async function main() {
         if (r.status === 'running') throw Error('Cancel the run before deleting it.');
         const dir = assertRunPaths(db.path, r);
         if (r.inflight) await sweep(r);
+        if (r.workspace || existsSync(join(r.dir, 'workspace'))) await stopWorkspace(r);
         db.delete(r);
         console.log('Deleted ' + key + '. Worktree and Git data retained at ' + dir + '.');
         try {
@@ -450,8 +465,89 @@ async function main() {
         } else console.log('The run already uses the current base.');
         return;
       }
+      if (cmd === 'approve') {
+        if (db.cancelled(key)) throw Error('Run is cancelled');
+        if (r.status !== 'awaiting_manual_qa' || r.stage !== 'handoff' || !r.head)
+          throw Error('This run is not waiting for manual QA approval.');
+        await clean(r, AbortSignal.timeout(20000));
+        const abort = new AbortController();
+        const timer = setInterval(() => { if (db.cancelled(key)) abort.abort(); }, 100);
+        try {
+          r.manualApproval = r.head;
+          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]);
+          for (let attempt = 0; ; attempt++) {
+            try {
+              await handoff(r, signal);
+              break;
+            } catch (error) {
+              if (attempt >= r.limits.infraRetries || error instanceof Human || signal.aborted) throw error;
+            }
+          }
+        } finally {
+          clearInterval(timer);
+        }
+        if (db.cancelled(key)) throw Error('The run was cancelled during approval.');
+        r.status = 'done';
+        r.stage = 'done';
+        r.reason = '';
+        db.save(r, 'manual_approved', { head: r.head });
+        console.log('Approved ' + key + ' for review.');
+        return;
+      }
+      if (['workspace-start', 'workspace-stop', 'workspace-restart', 'workspace-agent', 'open-editor', 'open-terminal', 'resume-agent'].includes(cmd)) {
+        if (['running', 'ready', 'cancelled'].includes(r.status))
+          throw Error('Stop the active run before changing its workspace or opening an editing session.');
+        if (cmd === 'workspace-stop') {
+          await stopWorkspace(r);
+          delete r.workspaceError;
+          db.save(r, 'workspace_stopped');
+          console.log('Stopped the environment for ' + key);
+          return;
+        }
+        const path = workspacePath(r, db.path);
+        if (cmd === 'open-editor') await openEditor(path);
+        else if (cmd === 'open-terminal') await openTerminal(path);
+        else if (cmd === 'workspace-agent') {
+          if (db.cancelled(key)) throw Error('Run is cancelled');
+          workspaceSession(r);
+          const abort = new AbortController();
+          const timer = setInterval(() => { if (db.cancelled(key)) abort.abort(); }, 200);
+          r.workspaceAgentPid = process.pid;
+          db.save(r, 'workspace_agent_opened');
+          try { await interactiveAgent(r, path, abort.signal); }
+          finally {
+            clearInterval(timer);
+            delete r.workspaceAgentPid;
+            if (db.cancelled(key)) {
+              if (r.workspace || existsSync(join(r.dir, 'workspace'))) await stopWorkspace(r);
+              db.finishCancellation(r);
+            } else db.save(r, 'workspace_agent_closed');
+          }
+        }
+        else if (cmd === 'resume-agent') {
+          workspaceSession(r);
+          const profiles = ['CODEX_HOME', 'CLAUDE_CONFIG_DIR'].flatMap((key) => process.env[key] ? [key + '=' + process.env[key]] : []);
+          await openTerminal(path, ['env', 'DEVLOOP_HOME=' + root, ...profiles, process.execPath, fileURLToPath(import.meta.url), 'workspace-agent', '--project', name, '--', key]);
+        } else {
+          try {
+            if (!r.p.development) r.p.development = p.development;
+            if (cmd === 'workspace-restart') await stopWorkspace(r);
+            const url = await startWorkspace(r, path, AbortSignal.timeout(180000));
+            delete r.workspaceError;
+            db.save(r, 'workspace_started');
+            console.log(url);
+          } catch (error) {
+            r.workspaceError = redact((error as Error).message);
+            db.save(r, 'workspace_failed');
+            throw error;
+          }
+          return;
+        }
+        console.log('Opened the workspace for ' + key);
+        return;
+      }
       if (cmd === 'budget') {
-        if (!['paused', 'blocked', 'awaiting_human_input'].includes(r.status))
+        if (!['paused', 'blocked', 'awaiting_human_input', 'awaiting_manual_qa'].includes(r.status))
           throw Error('Pause the run before adjusting budgets.');
         if (!v.limit?.length) throw Error('Choose a budget to change.');
         r.limits = { ...provisionalLimits, ...r.limits, ...budgetOverrides };
@@ -461,7 +557,18 @@ async function main() {
       }
       if (cmd === 'respond') {
         if (db.cancelled(key)) throw Error('Run is cancelled');
+        const manual = r.status === 'awaiting_manual_qa';
+        let image: string | undefined;
+        if (v['feedback-image']) {
+          if (!manual || agentProvider(r.models.implementation) !== 'codex')
+            throw Error('Screenshot feedback is available for Codex runs awaiting manual QA.');
+          image = saveFeedbackImage(v['feedback-image'], r.dir);
+        }
         recordResponse(r, db, rest[0], v.stage === 'implement');
+        if (manual) {
+          r.feedbackImage = image;
+          db.save(r, 'manual_feedback', { image: !!image });
+        }
         if (!v.resume) {
           console.log(
             'Response saved for ' + key + '. Current stage: ' + r.stage + '.',
@@ -472,6 +579,12 @@ async function main() {
         if (cmd === 'retry') v.stage = r.stage;
       }
       if (['resume', 'retry'].includes(cmd)) recoverRepeatedDeferral(r, db);
+      if (r.status === 'awaiting_manual_qa' && ['resume', 'retry'].includes(cmd))
+        throw Error('Approve this revision or submit manual QA feedback to continue.');
+      if (['resume', 'retry'].includes(cmd) && (r.workspace || existsSync(join(r.dir, 'workspace')))) {
+        await stopWorkspace(r);
+        db.save(r, 'workspace_stopped_for_execution');
+      }
       if (r.pendingInput && ['resume', 'retry'].includes(cmd))
         throw Error(
           'Answer the pending question with devloop respond ' +
@@ -541,6 +654,10 @@ async function main() {
           r.p = p;
         }
         if (r.stage === 'ci' && r.ci && !r.ci.id) r.ci.allowRedispatch = true;
+        if (r.stage === 'handoff') {
+          r.p.development ??= p.development;
+          r.p.manualQA ??= p.manualQA;
+        }
         if (r.stage === 'handoff' && r.head && r.approval === r.head && (
           r.browserNeeded && !browserQAPassed(r) && p.browser?.flows.length ||
           r.checks?.some(({ status }) => status === 'blocked')
