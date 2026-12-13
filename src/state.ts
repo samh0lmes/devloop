@@ -37,14 +37,22 @@ export type Ticket = {
   comments: string[];
   links: unknown[];
 };
-export type Check = { name: string; exit: number; output: string };
+export type Check = { name: string; exit: number | null; output: string; command?: string[]; status?: 'blocked' | 'skipped' };
+export type BrowserArtifact = {
+  scenario: string; label: string; file: string; digest: string; url?: string;
+};
+export type QAArtifacts = {
+  head: string; directory: string; images: BrowserArtifact[]; issues: string[]; uploadIssues?: string[];
+};
 export type BrowserEvidence = {
   head: string;
   scenarios: (BrowserScenario & {
     status: BrowserObservation['status'] | 'unverified';
     observed?: string;
+    evidence?: 'synthetic' | 'provider';
   })[];
   issues: string[];
+  attempted?: boolean;
 };
 export interface Run {
   failureKind?:
@@ -118,12 +126,14 @@ export interface Run {
     conclusion?: string;
   };
   browserEvidence?: BrowserEvidence;
+  qaArtifacts?: QAArtifacts;
   reviewerRequested?: string;
   assignedTo?: string;
   branch: string;
   checkout?: string;
   priorReviewRounds?: number;
   reviewAfterSetup?: boolean;
+  checksAfterSetup?: boolean;
   dir: string;
   ticket?: Ticket;
   task?: string;

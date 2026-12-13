@@ -126,7 +126,14 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
    const branch=args[args.indexOf('--head')+1];add('publications');
    fs.writeFileSync(root+'/pr',JSON.stringify({number:1,url:'https://example.invalid/pr/1',body:fs.readFileSync(0,'utf8'),state:'OPEN',baseRefName:'main',branch,isCrossRepository:false,isDraft:true,author:{login:'fixture'},assignees:[],reviewRequests:[],latestReviews:[]}));
    process.exit(1);
- }else console.log(JSON.stringify(pr?[{...pr,headRefOid:sha(pr.branch)}]:[]));
+ }else if(!pr){
+   console.log('[]');
+ }else{
+   const actual=sha(pr.branch);
+   const stale=${browserCase === 'pass'}&&last&&last.head_sha!==actual&&!count('stale-pr-response');
+   if(stale)add('stale-pr-response');
+   console.log(JSON.stringify([{...pr,headRefOid:stale?last.head_sha:actual}]));
+ }
 
  `,
   );
@@ -207,10 +214,17 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   r.decisions = [
     { at: 'now', response: 'Use the published date', stage: 'implement' },
   ];
-  if (browserCase === 'pass') r.dependencies = [{
-    key: 'DEMO-2', scope: 'verification', description: 'DEMO-2 supplies dashboard totals.',
-    checks: ['check:Dashboard reconciliation'], blocksProgress: false,
-  }];
+  if (browserCase === 'pass') {
+    p.checks.push({ name: 'Native runner check', argv: ['node', '--version'] });
+    r.dependencies = [{
+      key: 'DEMO-2', scope: 'verification', description: 'DEMO-2 supplies dashboard totals.',
+      checks: ['check:Dashboard reconciliation'], blocksProgress: false,
+    }, {
+      key: 'native', scope: 'verification', verificationMode: 'runner',
+      description: 'The agent environment lacks native tools.',
+      checks: ['check:Native runner check'], blocksProgress: false,
+    }];
+  }
   const sig = new AbortController().signal;
   await execute(r, actions(r, db, sig), db, sig);
   assert.equal(r.status, 'awaiting_human_input', r.reason);
@@ -234,8 +248,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   assert.match(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body, /All required browser scenarios passed/);
   if (browserCase === 'pass') {
     const summary = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body;
+    assert.equal(readFileSync(join(dir, 'stale-pr-response'), 'utf8'), '1');
     assert.match(summary, /Deferred verification[\s\S]*DEMO-2 supplies dashboard totals/);
-    assert.doesNotMatch(summary, /Dashboard reconciliation — exit/);
+    assert.match(summary, /Dashboard reconciliation — skipped/);
+    assert.match(summary, /Native runner check — passed/);
+    assert.doesNotMatch(summary, /agent environment lacks native tools/);
   }
   if (browserCase === 'fail') {
     const failed = db.logs(r.key).map((row) => JSON.parse(String(row.payload)))

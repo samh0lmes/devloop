@@ -86,7 +86,7 @@ export async function container(
   role: 'implementation' | 'review' | 'command',
   argv: string[],
   s: AbortSignal,
-  browser?: { network: string; env: Record<string, string> },
+  browser?: { network?: string; env?: Record<string, string>; artifacts?: string },
 ) {
   const env = hostEnv();
   const uid = process.getuid!(),
@@ -129,7 +129,7 @@ export async function container(
   args.push('-w', work(r));
   if (role === 'command') {
     args.push('--env', 'DEVLOOP_RUN_ID=' + r.id);
-    const artifacts = join(r.dir, 'artifacts');
+    const artifacts = browser?.artifacts ?? join(r.dir, 'artifacts');
     mkdirSync(artifacts, { recursive: true, mode: 0o700 });
     mount(artifacts, '/devloop-artifacts', false);
     args.push('--env', 'DEVLOOP_ARTIFACTS_DIR=/devloop-artifacts');
@@ -167,7 +167,7 @@ export async function container(
     return result;
   } finally {
     try {
-      if (!browser) await sweep(r);
+      if (!browser?.network) await sweep(r);
     } catch (e) {
       throw new Infrastructure(
         'Docker cleanup unavailable: ' + (e as Error).message,
@@ -177,10 +177,10 @@ export async function container(
 }
 
 export async function browserContainer(
-  r: Run, args: string[], signal: AbortSignal,
+  r: Run, args: string[], signal: AbortSignal, artifacts?: string,
 ) {
   const isolated = r.p.browser?.isolated;
-  if (!isolated) return container(r, 'command', args, signal);
+  if (!isolated) return container(r, 'command', args, signal, { artifacts });
   const prefix = containerName(r) + '-browser-';
   const network = 'container:' + prefix + '0';
   try {
@@ -197,7 +197,7 @@ export async function browserContainer(
       );
     }
     return await container(r, 'command', args, signal, {
-      network, env: isolated.env ?? {},
+      network, env: isolated.env ?? {}, artifacts,
     });
   } finally {
     await sweep(r);

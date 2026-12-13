@@ -86,6 +86,10 @@ test('handoff gates on current QA and CI, then assigns the PR when the reviewer 
   await assert.rejects(check, /PR head/);
   writeFileSync(data, JSON.stringify(pr));
   delete p.github.workflow;
+  r.checks = [{ name: 'RSpec', exit: null, status: 'blocked', output: 'Missing test database.' }];
+  await assert.rejects(check, /Configured verification is blocked/);
+  assert.equal(JSON.parse(readFileSync(data, 'utf8')).isDraft, true);
+  r.checks = [];
   p.github.reviewer = 'bot';
   await check();
   assert.equal(r.reviewerRequested, undefined);

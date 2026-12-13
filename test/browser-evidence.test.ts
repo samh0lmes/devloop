@@ -61,7 +61,7 @@ test('deferred QA stays blocked even when a flow claims it passed, and appears i
   assert.equal(run.browserEvidence.scenarios[0].status, 'passed');
   assert.equal(run.browserEvidence.scenarios[1].status, 'blocked');
   assert.equal(browserQAPassed(run), false);
-  assert.match(body(run), /Deferred verification[\s\S]*Blocked — DEMO-2 supplies navigation/);
+  assert.match(body(run), /Known issues \/ blockers[\s\S]*Deferred verification — DEMO-2 supplies navigation/);
   assert.match(body(run), /keyboard — blocked/);
   assert.doesNotMatch(body(run), /keyboard — passed/);
   const failed = assessBrowserEvidence('approved', plan, report('details', 'failed', 'Missing invoice'), undefined, deferred);

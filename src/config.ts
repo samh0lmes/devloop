@@ -138,6 +138,13 @@ export const projectSchema = z.strictObject({
       start: z.array(argv),
       flows: z.array(argv),
       isolated: isolatedBrowser.optional(),
+      screenshotPublisher: z.strictObject({
+        argv: argv.refine(([executable]) => isAbsolute(executable), 'use an absolute publisher executable'),
+        origin: z.string().refine((value) => {
+          try { const url = new URL(value); return url.protocol === 'https:' && url.origin === value; }
+          catch { return false; }
+        }, 'use an HTTPS origin without a path'),
+      }).optional(),
     })
     .optional(),
   models: modelOverrides.optional(),

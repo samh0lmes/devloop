@@ -124,6 +124,19 @@ export function reportsDeferredVerification(r: Run, reports: (Dependency | strin
     typeof report === 'string' ? related(entry.description, report) : entry.key === report.key));
 }
 
+export function verificationMode(r: Run, entry: Dependency) {
+  if (r.decisions?.some((decision) => isDeferral(decision) && decision.question &&
+      (entry.key === decision.question.decisionKey || related(entry.description, decision.question.context))))
+    return 'deferred';
+  if (entry.verificationMode) return entry.verificationMode;
+  // Older saved reports lack an explicit mode. Keep the default conservative
+  // and retry only identifiable runner prerequisites or provider-backed flows.
+  if (/\b(?:sandbox|hosted checkout|provider delivery)\b/i.test(entry.description)) return 'provider';
+  if (/\b(?:loopback|native dependencies|resolver binding|migrated (?:database|postgresql)|verification runner)\b/i.test(entry.description))
+    return 'runner';
+  return 'deferred';
+}
+
 export function deferredChecks(r: Run) {
   return (r.dependencies ?? []).filter(({ scope }) => scope === 'verification');
 }

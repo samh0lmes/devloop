@@ -62,17 +62,12 @@ function select(values, initial) {
   s.value = initial;
   return s;
 }
-function renderPR(r) {
+function githubLink(value, path, label) {
   try {
-    const url = new URL(r.pr);
-    if (
-      url.origin !== 'https://github.com' ||
-      url.username ||
-      url.password ||
-      !/^\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(url.pathname)
-    )
+    const url = new URL(value);
+    if (url.origin !== 'https://github.com' || url.username || url.password || !path.test(url.pathname))
       return null;
-    const a = el('a', 'button', 'Open PR ↗');
+    const a = el('a', 'button', label);
     a.href = url.href;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
@@ -80,6 +75,21 @@ function renderPR(r) {
   } catch {
     return null;
   }
+}
+function renderPR(r) {
+  return githubLink(r.pr, /^\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/, 'Open PR ↗');
+}
+function resumeGuidance(r, stop) {
+  const advice = r.resumeAdvice ?? (stop && {
+    title: 'Continue only with a clear next step',
+    detail: 'Increase the limit if you can name the next fix or check. Address missing setup or access before retrying.',
+  });
+  if (!advice) return;
+  const box = el('div', 'resume-advice');
+  box.append(el('strong', '', advice.title), el('p', 'context', advice.detail));
+  const ci = githubLink(advice.ciURL, /^\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*\/?$/, 'Open failing CI ↗');
+  if (ci) box.append(ci);
+  return box;
 }
 async function api(path, opts) {
   const res = await fetch(path, opts),
@@ -152,14 +162,14 @@ function progress(r) {
   );
   return d;
 }
-// The original dashboard server sends the engine's BudgetPause message in the run summary.
 function stoppedBudget(r) {
   if (r.status !== 'paused' || r.kind !== 'budget') return;
-  const match = /^(\w+) limit reached \(([\d.]+) \/ [\d.]+\)$/.exec(r.reason);
-  if (!match) return;
-  const name = match[1] === 'grossTokens' ? 'tokens' : match[1];
-  if (Object.hasOwn(labels, name) && Number.isFinite(Number(match[2])))
-    return { name, used: Number(match[2]) };
+  const saved = r.limitStop;
+  const legacy = saved ? undefined : /^(\w+) limit reached \(([\d.]+) \/ [\d.]+\)$/.exec(r.reason);
+  const metric = saved?.metric ?? legacy?.[1];
+  const used = saved?.used ?? Number(legacy?.[2]);
+  const name = metric === 'grossTokens' ? 'tokens' : metric;
+  if (Object.hasOwn(labels, name) && Number.isFinite(used)) return { name, used };
 }
 
 function budgetEditor(r, stop) {
@@ -322,6 +332,8 @@ function buildCard(r) {
         : labels[stop.name] + ' limit reached'
       : r.reason;
     d.append(el('p', 'question', q?.question || pauseMessage || 'Run paused'));
+    const guidance = resumeGuidance(r, stop);
+    if (guidance) d.append(guidance);
     if (r.latestReview) d.append(reviewOverview(r.latestReview));
     if (stop) d.append(budgetEditor(r, stop));
     if (q) {
@@ -724,6 +736,8 @@ async function details(input) {
     );
     body.append(line);
     if (d.reason) textLine(body, '', d.reason);
+    const guidance = resumeGuidance(r, stoppedBudget(r));
+    if (guidance) body.append(guidance);
     const controls = el('div', 'actions');
     const pr = renderPR(r);
     if (pr) controls.append(pr);

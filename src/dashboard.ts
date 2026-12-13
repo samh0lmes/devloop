@@ -69,6 +69,48 @@ function latestReview(r: Run, db: Store) {
     findings: result.findings,
   };
 }
+function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
+  if (r.status === 'blocked') {
+    if (r.stage === 'handoff' && r.reason.startsWith('Browser QA is unverified'))
+      return {
+        title: 'Fix browser QA before retrying',
+        detail: 'Open Budgets & details to see what blocked the scenarios. Restore the test environment, then retry verification on the reviewed commit. Keep the current budget.',
+      };
+    return {
+      title: 'Resolve the blocker before retrying',
+      detail: 'Use the reason above to fix the prerequisite, then retry the current stage at the existing budget.',
+    };
+  }
+  if (r.status !== 'paused' || r.failureKind !== 'budget') return;
+  const reviewLimit = (r.limitStop?.metric ?? r.reason.split(' ', 1)[0]) === 'reviews';
+  const allowance = reviewLimit ? 'Allow one more review round' : 'Increase only the limit shown below by a small amount';
+  const ci = r.ci;
+  if (r.head && ci?.head === r.head && ci.conclusion === 'failure')
+    return {
+      title: 'Check the failing CI first',
+      detail: allowance + ' if the failure has a concrete fix. If CI could not run because of setup or access, resolve that first.',
+      ciURL: ci.url,
+    };
+  if (review?.current && review.counts.blocking)
+    return {
+      title: 'Continue if the review blocker is actionable',
+      detail: allowance + ' if the blocker has a clear fix. If progress depends on a missing prerequisite, resolve it first.',
+    };
+  if (review?.current && review.counts.dependency)
+    return {
+      title: 'Check the verification gaps first',
+      detail: 'The latest review found a dependency. If it prevents the next check from running, resolve it before spending more budget.',
+    };
+  if (reviewLimit && review?.current)
+    return {
+      title: 'Check verification before adding a review round',
+      detail: 'The latest review found no code blockers. Check verification before adding another round. Cleanup items alone can wait.',
+    };
+  return {
+    title: 'Continue only with a clear next step',
+    detail: allowance + ' if work is still progressing and you can name the next fix or check. If the same issue keeps recurring, diagnose it first.',
+  };
+}
 function summary(r: Run, db: Store) {
   const review = ['paused', 'blocked', 'awaiting_human_input'].includes(r.status)
     ? latestReview(r, db)
@@ -85,6 +127,8 @@ function summary(r: Run, db: Store) {
     reason: r.reason,
     kind: r.failureKind,
     limits: r.limits,
+    limitStop: r.limitStop,
+    resumeAdvice: resumeAdvice(r, review),
     rounds: r.rounds,
     latestReview: review && {
       round: review.round,

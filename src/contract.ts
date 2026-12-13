@@ -16,6 +16,7 @@ export const dependency = z.strictObject({
   description: z.string().trim().min(1),
   checks: z.array(z.string().trim().min(1)),
   blocksProgress: z.boolean(),
+  verificationMode: z.enum(['deferred', 'runner', 'provider']).nullish(),
 });
 export type Dependency = z.infer<typeof dependency>;
 const browserScenarioId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
@@ -31,6 +32,7 @@ export const browserObservation = z.strictObject({
   id: browserScenarioId,
   status: z.enum(['passed', 'failed', 'blocked']),
   observed: z.string().trim().min(1).max(1000),
+  evidence: z.enum(['synthetic', 'provider']).nullish(),
 });
 export type BrowserObservation = z.infer<typeof browserObservation>;
 export const review = z.strictObject({
@@ -48,6 +50,12 @@ export const review = z.strictObject({
     }),
   ),
   humanQA: z.array(z.string()),
+  prSummary: z.array(z.string().trim().min(1).max(300)).min(2).max(4).nullish(),
+  manualQA: z.array(z.strictObject({
+    id: browserScenarioId,
+    action: z.string().trim().min(1).max(240),
+    expected: z.string().trim().min(1).max(240),
+  })).max(8).nullish(),
   browserScenarios: browserScenarios.optional(),
 });
 export const implementation = z.strictObject({
@@ -67,7 +75,10 @@ export const qaAssessment = z.strictObject({
 export type WorkerRole = 'implementation' | 'review' | 'qa';
 export function resultContract(role: WorkerRole) {
   if (role === 'qa') return qaAssessment;
-  return (role === 'review' ? review : implementation).required();
+  if (role === 'review') return review.required().extend({
+    prSummary: review.shape.prSummary, manualQA: review.shape.manualQA,
+  });
+  return implementation.required();
 }
 export class Human extends Error {}
 export class Unresolved extends Human {}

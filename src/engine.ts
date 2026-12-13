@@ -81,7 +81,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
   switch (r.stage) {
     case 'setup': {
       await a.setup();
-      const next = r.reviewAfterSetup ? 'review' : 'implement';
+      const next = r.checksAfterSetup ? 'checks' : r.reviewAfterSetup ? 'review' : 'implement';
+      delete r.checksAfterSetup;
       delete r.reviewAfterSetup;
       return next;
     }
@@ -188,9 +189,9 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           results: r.checks,
         });
       }
-      if (!r.checks.length)
+      if (!r.checks.some(({ exit }) => exit !== null))
         throw new Human('No verification commands completed');
-      const failed = r.checks.filter((c) => c.exit !== 0);
+      const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
       if (failed.length) return fix(r, JSON.stringify(failed));
       r.verified = r.head;
       return 'publish';

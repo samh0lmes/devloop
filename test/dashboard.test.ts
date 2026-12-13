@@ -358,7 +358,7 @@ test('dashboard summarizes saved review findings against the current revision', 
     r.stage = 'review';
     r.rounds = 3;
     const finding = (kind: 'blocking' | 'optional' | 'dependency', explanation: string) => ({
-      kind, severity: 'medium', file: 'src/exhibits.ts', line: 28,
+      kind, severity: 'medium' as const, file: 'src/exhibits.ts', line: 28,
       explanation, remediation: 'Update the exhibit inventory.',
     });
     const result = {
@@ -381,6 +381,8 @@ test('dashboard summarizes saved review findings against the current revision', 
     const url = f.url + '/api/detail?ticket=' + r.key + '&project=' + r.project;
     const listed = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
     assert.equal(listed.latestReview.round, 3);
+    assert.equal(listed.resumeAdvice.title, 'Continue if the review blocker is actionable');
+    assert.match(listed.resumeAdvice.detail, /Allow one more review round/);
     assert.equal(listed.latestReview.current, true);
     assert.deepEqual(listed.latestReview.counts, { blocking: 1, dependency: 1, optional: 1 });
     const detail = await (await fetch(url)).json();
@@ -394,6 +396,7 @@ test('dashboard summarizes saved review findings against the current revision', 
         const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
         await page.goto(f.url);
         await page.getByText('1 blocker', { exact: true }).waitFor();
+        await page.getByText('Continue if the review blocker is actionable', { exact: true }).waitFor();
         await page.getByText('1 cleanup item', { exact: true }).waitFor();
         // Check a dashboard that was started before the review API was added.
         await page.route(/\/api\/detail\?/, async (route) => {
@@ -413,11 +416,39 @@ test('dashboard summarizes saved review findings against the current revision', 
       }
     });
 
+    r.ci = {
+      head: r.head!, workflow: 'verify.yml', conclusion: 'failure',
+      url: 'https://github.com/example-org/example-app/actions/runs/123',
+    };
+    f.db.save(r, 'paused');
+    const ci = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    assert.equal(ci.resumeAdvice.title, 'Check the failing CI first');
+    assert.equal(ci.resumeAdvice.ciURL, r.ci.url);
+
     r.head = 'new-revision';
     f.db.save(r, 'start');
     const newer = await (await fetch(url)).json();
     assert.equal(newer.latestReview.current, false);
     assert.equal(newer.latestReview.head, '57a321f');
+    const stale = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    assert.equal(stale.resumeAdvice.title, 'Continue only with a clear next step');
+    assert.equal(stale.resumeAdvice.ciURL, undefined);
+
+    r.review = { ...result, findings: [finding('optional', 'A duplicated label can be simplified.')] };
+    r.stage = 'review';
+    f.db.save(r, 'review', { head: r.head, base: r.base, round: r.rounds, result: r.review });
+    r.stage = 'implement';
+    f.db.save(r, 'paused');
+    const cleanup = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    assert.equal(cleanup.resumeAdvice.title, 'Check verification before adding a review round');
+
+    r.status = 'blocked';
+    r.stage = 'handoff';
+    r.reason = 'Browser QA is unverified for this revision. Handoff withheld.';
+    f.db.save(r, 'blocked');
+    const blocked = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    assert.equal(blocked.resumeAdvice.title, 'Fix browser QA before retrying');
+    assert.match(blocked.resumeAdvice.detail, /Keep the current budget/);
   } finally {
     await f.close();
   }
