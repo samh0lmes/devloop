@@ -124,7 +124,10 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
  }else if(args[1]==='create'){
    if(!args.includes('--draft'))throw Error('Expected draft');
    const branch=args[args.indexOf('--head')+1];add('publications');
-   fs.writeFileSync(root+'/pr',JSON.stringify({number:1,url:'https://example.invalid/pr/1',body:fs.readFileSync(0,'utf8'),state:'OPEN',baseRefName:'main',branch,isCrossRepository:false,isDraft:true,author:{login:'fixture'},assignees:[],reviewRequests:[],latestReviews:[]}));
+   const body=fs.readFileSync(0,'utf8');
+   if(!body.includes('Independent review and verification are pending.')||body.includes('Tested revision'))
+     throw Error('Draft must describe pending verification');
+   fs.writeFileSync(root+'/pr',JSON.stringify({number:1,url:'https://example.invalid/pr/1',body,state:'OPEN',baseRefName:'main',branch,isCrossRepository:false,isDraft:true,author:{login:'fixture'},assignees:[],reviewRequests:[],latestReviews:[]}));
    process.exit(1);
  }else if(!pr){
    console.log('[]');
@@ -185,6 +188,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
      fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
      result={summary:'Updated value',decisions:[],limitations:[],humanInput:null,dependencies:[],browserScenarios:${JSON.stringify(browserScenarios)}};
    }else{
+     const pr=JSON.parse(fs.readFileSync(root+'/pr','utf8'));
+     const published=cp.execFileSync('git',['--git-dir='+remote,'rev-parse','refs/heads/'+pr.branch],{encoding:'utf8'}).trim();
+     const reviewed=cp.execFileSync('git',['rev-parse','HEAD'],{cwd,encoding:'utf8'}).trim();
+     if(!pr.isDraft||published!==reviewed||!pr.body.includes(reviewed)||pr.body.includes('Tested revision'))
+       throw Error('Review started without a matching unverified draft');
      const fail=fs.readFileSync(cwd+'/value','utf8')==='2';
      const question={kind:'product_decision',question:'Which threshold?',context:'There are two values',example:'Should a value of 2 pass?',recommendation:'Use 3, the minimum in the ticket.',reason:'The threshold determines correctness'};
      result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
@@ -228,6 +236,13 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   const sig = new AbortController().signal;
   await execute(r, actions(r, db, sig), db, sig);
   assert.equal(r.status, 'awaiting_human_input', r.reason);
+  assert.equal(r.publishedHead, r.head);
+  assert.equal(r.pr, 'https://example.invalid/pr/1');
+  const initial = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
+  assert.equal(initial.isDraft, true);
+  assert.match(initial.body, /Independent review and verification are pending/);
+  initial.body += '\n\nHuman triage notes';
+  writeFileSync(join(dir, 'pr'), JSON.stringify(initial));
   recordResponse(r, db, 'Three is the threshold.');
   await execute(r, actions(r, db, sig), db, sig);
   if (browserCase === 'missing') {
@@ -245,7 +260,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing') {
   assert.equal(r.ci?.conclusion, 'success');
   assert.equal(r.browserEvidence?.head, r.head);
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
-  assert.match(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body, /All required browser scenarios passed/);
+  const final = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
+  assert.match(final.body, /All required browser scenarios passed/);
+  assert.match(final.body, /Human triage notes/);
+  assert.doesNotMatch(final.body, /Independent review and verification are pending/);
+  assert.equal(r.publishedHead, r.verified);
   if (browserCase === 'pass') {
     const summary = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body;
     assert.equal(readFileSync(join(dir, 'stale-pr-response'), 'utf8'), '1');

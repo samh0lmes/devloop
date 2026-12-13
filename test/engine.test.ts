@@ -69,6 +69,9 @@ function fixture(t: any) {
     async handoff() {
       calls.push('handoff');
     },
+    async draft() {
+      return 'https://example.invalid/pr/1';
+    },
     async publish() {
       calls.push('publish');
       return 'https://example.invalid/pr/1';
@@ -232,13 +235,24 @@ test('a fix review keeps prior required browser scenarios when the decisions are
 });
 test('all blocking reviews exhaust the shared three-round limit', async (t) => {
   const f = fixture(t);
-  f.a.review = async () => block;
+  const drafts: string[] = [];
+  f.a.draft = async () => {
+    drafts.push(f.r.head!);
+    return 'https://example.invalid/pr/1';
+  };
+  f.a.review = async () => {
+    assert.equal(drafts.at(-1), f.r.head);
+    return block;
+  };
   await f.run();
   assert.equal(f.r.status, 'paused');
   assert.equal(f.r.limitStop?.metric, 'reviews');
   assert.equal(f.r.rounds, 3);
   assert.equal(f.r.turns, 6);
-  assert.equal(f.r.pr, undefined);
+  assert.equal(f.r.pr, 'https://example.invalid/pr/1');
+  assert.equal(new Set(drafts).size, 3);
+  assert.ok(!f.calls.includes('publish'));
+  assert.ok(!f.calls.includes('handoff'));
 });
 test('infrastructure retries are bounded and never become implementation feedback', async (t) => {
   const f = fixture(t);

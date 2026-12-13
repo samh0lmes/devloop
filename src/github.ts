@@ -73,8 +73,8 @@ async function lookup(r: Run, s: AbortSignal): Promise<Pull | undefined> {
     throw new Human('Existing PR differs from this run: ' + pr.url);
   return pr;
 }
-async function refreshDescription(r: Run, pr: Pull, s: AbortSignal) {
-  const description = updatePRBody(r, pr.body);
+async function refreshDescription(r: Run, pr: Pull, s: AbortSignal, earlyDraft = false) {
+  const description = updatePRBody(r, pr.body, earlyDraft);
   if (description === pr.body) return;
   await gh(r, [
     'api', '--method', 'PATCH', 'repos/' + r.p.github.repo + '/pulls/' + pr.number,
@@ -94,12 +94,23 @@ async function currentPR(r: Run, s: AbortSignal) {
     throw new Human('PR head does not match the reviewed and tested revision');
   return pr;
 }
-export async function publish(r: Run, s: AbortSignal) {
+export function publish(r: Run, s: AbortSignal) {
+  return syncPull(r, s, false);
+}
+
+export function publishDraft(r: Run, s: AbortSignal) {
+  return syncPull(r, s, true);
+}
+
+async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
   await clean(r, s);
   await identity(r, s);
-  if (!r.head || r.approval !== r.head || r.verified !== r.head)
+  if (!r.head || r.head === r.base) throw new Human('No implementation commit to publish');
+  if (!earlyDraft && (r.approval !== r.head || r.verified !== r.head))
     throw new Human('Missing revision-bound evidence');
   const existing = await lookup(r, s);
+  if (earlyDraft && existing && !existing.isDraft)
+    throw new Human('The run pull request is no longer a draft');
   if (r.pr && !existing)
     throw new Human('Previously published PR cannot be found');
   const ref = 'refs/heads/' + r.branch;
@@ -135,7 +146,7 @@ export async function publish(r: Run, s: AbortSignal) {
       ghEnv(r),
     );
   }
-  await publishScreenshots(r, s);
+  if (!earlyDraft) await publishScreenshots(r, s);
   if (!existing)
     await gh(
       r,
@@ -155,12 +166,13 @@ export async function publish(r: Run, s: AbortSignal) {
         '--draft',
       ],
       s,
-      body(r),
+      body(r, earlyDraft),
     );
   for (const backoff of [250, 500, 1000, 2000, 0]) {
     const pr = await lookup(r, s);
     if (pr?.headRefOid === r.head) {
-      if (existing) await refreshDescription(r, pr, s);
+      if (earlyDraft && !pr.isDraft) throw new Human('The run pull request is no longer a draft');
+      if (existing) await refreshDescription(r, pr, s, earlyDraft);
       r.publishedHead = r.head;
       return pr.url;
     }
@@ -170,7 +182,8 @@ export async function publish(r: Run, s: AbortSignal) {
     if (remoteHead !== r.head + '\t' + ref) break;
     await delay(backoff, undefined, { signal: s });
   }
-  throw new Human('PR head does not match the reviewed and tested revision');
+  throw new Human(earlyDraft ? 'Draft PR head does not match the implementation commit'
+    : 'PR head does not match the reviewed and tested revision');
 }
 
 interface ActionRun {

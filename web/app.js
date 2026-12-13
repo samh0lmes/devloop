@@ -27,7 +27,7 @@ const labels = {
 };
 const steps = [
   ['Prepare', ['preflight', 'fetch', 'prepare', 'setup']],
-  ['Code', ['implement', 'snapshot']],
+  ['Code', ['implement', 'snapshot', 'draft']],
   ['Review', ['review']],
   ['Tests & QA', ['checks']],
   ['PR & CI', ['publish', 'ci', 'teardown', 'handoff', 'done']],
@@ -379,6 +379,8 @@ function buildCard(r) {
       button('Save instructions', () => answer(false)),
       button('Budgets & details', () => details(r), 'link'),
     );
+    const link = renderPR(r);
+    if (link) row.append(link);
     d.append(row);
   } else {
     d.append(progress(r));

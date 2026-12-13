@@ -147,6 +147,7 @@ function summary(r: Run, db: Store) {
       [
         'implement',
         'snapshot',
+        'draft',
         'review',
         'checks',
         'teardown',
