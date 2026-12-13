@@ -29,9 +29,25 @@ Linear workspace and prefixes if I want ticket runs. Keep the agent’s CLI
 model defaults unless I choose overrides. Keep browser QA scripted unless
 I choose a separate QA agent.
 
-With my approval to run an inference probe, run devloop doctor --project
-<project>. To verify Linear, add --linear-ticket <a ticket I can read>.
-Tell me which capabilities were verified and how to resolve any blockers.
+Before starting my first run, report this checklist as Verified, Blocked,
+or Not used. For a blocker, name the next step and who can resolve it.
+
+- Access. Check the intended GitHub account, target repo and branch, and
+  when using Linear, one ticket in the configured workspace and team.
+- Runner. Check that Docker can start the chosen image and that the image
+  matches the project dependencies and native tooling. Run a small
+  project-appropriate check in that image using test-only settings.
+- Browser QA, if used. Confirm that the app and fixtures share a disposable
+  database with its schema, required seeds, and backfills. Verify loopback
+  startup and run one synthetic browser assertion. Identify any checks that
+  require a separate provider sandbox. Record them as blocked until tested.
+- CI, if used. Check that the configured workflow exists in the target
+  repository and supports workflow_dispatch. Ask before dispatching it.
+
+Use devloop doctor --project <project> with my approval for an inference
+probe. To verify Linear, add --linear-ticket <a ticket I can read>.
+Doctor checks access and runner prerequisites. Report which app checks
+actually ran. Keep project-specific config, logs, and credentials private.
 
 Run devloop ui and give me the exact local URL it prints. Leave it running
 and show me how to open New Run. Ask before starting the first workflow.
@@ -80,6 +96,8 @@ Edit the private config at `~/.devloop/config.json` or `$DEVLOOP_HOME/config.jso
 - Set `projects.demo.repoPath` to the absolute path of a local checkout of the **project you want Devloop to change**. Set `github.repo` to that checkout’s GitHub `owner/repo`, `github.account` to the login printed by `gh api`, and `base` to the PR target branch, typically `main`. Your GitHub account needs access to the repository and permission to push a branch and open a PR.
 - Set `projects.demo.models.implementation.provider` to `codex` or `claude`. Leave model and effort unset to use the selected CLI’s defaults. Review and remediation inherit the implementation provider unless you configure them separately.
 - Set `image`, `setup`, and `checks` for your project. The example image includes Node. For an npm project with a lockfile, set `"setup": [["npm", "ci"]]` and use `npm test` as a check. Projects that need other tools, services, or browsers need a verification image and commands that provide them. Use `checkEnv` to reference app test environment variables by name.
+
+- To run GitHub Actions before handoff, optionally set `projects.demo.github.workflow` in your private config to a workflow filename such as `verify.yml`. The target repository must define that workflow in `.github/workflows/` with a `workflow_dispatch` trigger. Devloop dispatches it on the run branch and checks the result for the reviewed commit. Omit the setting to use your local `checks` without dispatching a GitHub workflow.
 
 ### Linear tickets
 
@@ -225,6 +243,69 @@ disposable database and password. Keep `prepare` commands runnable offline.
 For a frontend configured at build time, include its loopback API URL in
 `isolated.env` and run the build in `prepare`. This browser environment is
 configured separately from `checkEnv`, which supplies ordinary checks.
+
+### Pull request review and screenshots
+
+Devloop updates its generated PR sections when it verifies a new revision.
+The manual checklist is editable in GitHub. Keep its HTML markers when
+editing an item so Devloop can carry the edit and checkbox state forward.
+
+Use `devloop status DEMO-123 --project demo` to locate the private verification
+directory. Its `verification.json` and browser log retain reviewed scenario IDs,
+steps, observations, and command output. A blocked check stays visible in the
+PR. Provide missing runner dependencies in the image, setup commands, or
+local project config. For a draft blocked at handoff, run
+`devloop retry DEMO-123 --stage handoff --project demo` to reload verification
+settings and rerun setup and checks on the same reviewed revision. Use isolated
+test services and install native dependencies for the verification image's OS
+and architecture. For checks requiring a live provider, use a separately
+configured test sandbox. A synthetic browser assertion alone cannot complete
+provider verification.
+
+Capture screenshots inside the reviewed browser flow using synthetic accounts
+and fixtures. Mask sensitive content before saving. Save up to five PNG, JPEG,
+or WebP files in `DEVLOOP_ARTIFACTS_DIR` and emit one line per image. Use the
+reviewed scenario ID and a label that describes the visible state.
+
+```text
+DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desktop","file":"activity.png","sanitized":true}
+```
+
+Screenshots stay local by default. To display them inline on a PR, optionally
+set `browser.screenshotPublisher` in the private project config.
+
+```json
+{
+  "screenshotPublisher": {
+    "argv": ["/absolute/path/to/your-screenshot-publisher"],
+    "origin": "https://qa-images.example.com"
+  }
+}
+```
+
+Use a trusted local executable connected to your team's image storage. It runs
+in the private screenshot directory and receives JSON on stdin with
+`repository`, `run`, `head`, and `images`. Each image has `scenario`, `label`,
+`file`, and a SHA-256 `digest`. Use the revision and digest in the storage key
+so a retry is safe. The executable should return a JSON object on stdout that
+maps filenames to permanent HTTPS URLs on the configured origin. URLs must
+serve the image to GitHub's image proxy and support an unauthenticated HTTP
+HEAD request with the correct image content type. Devloop reports capture or
+publication problems in the PR and retains the private browser records. Keep
+publisher credentials in the local credential store.
+
+## When to increase a run budget
+
+The dashboard shows a suggested next step alongside the limit that stopped the
+run. Increase that limit when the run has made progress and you can identify
+the next fix or check. For a review limit, give an actionable blocker one
+additional round. If CI fails, open the failing jobs first and decide whether
+the failure needs a code fix or test environment repair.
+
+For missing sign-in, an unavailable runner, an unprepared database, or a
+missing provider sandbox, resolve the prerequisite and retry at the existing
+budget. Cleanup suggestions can wait. If another round repeats the same
+finding without progress, inspect the run details before adding more budget.
 
 ## Run controls
 

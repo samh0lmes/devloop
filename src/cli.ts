@@ -541,17 +541,21 @@ async function main() {
           r.p = p;
         }
         if (r.stage === 'ci' && r.ci && !r.ci.id) r.ci.allowRedispatch = true;
-        if (
-          r.stage === 'handoff' &&
-          r.browserNeeded &&
-          !browserQAPassed(r) &&
-          !r.p.browser?.flows.length &&
-          p.browser?.flows.length
-        ) {
-          r.p.browser = p.browser;
-          r.browserEvidence = undefined;
-          r.verified = undefined;
-          r.approval = undefined;
+        if (r.stage === 'handoff' && r.head && r.approval === r.head && (
+          r.browserNeeded && !browserQAPassed(r) && p.browser?.flows.length ||
+          r.checks?.some(({ status }) => status === 'blocked')
+        )) {
+          if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
+            throw Error('The configured GitHub repository changed. Use the original repository to retry.');
+          Object.assign(r.p, {
+            image: p.image, setup: p.setup, teardown: p.teardown, checks: p.checks,
+            checkEnv: p.checkEnv, browser: p.browser,
+          });
+          delete r.browserEvidence;
+          delete r.qaAssessment;
+          delete r.qaArtifacts;
+          delete r.verified;
+          r.checksAfterSetup = true;
           r.stage = 'setup';
         }
         r.status = 'ready';

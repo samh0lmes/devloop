@@ -168,6 +168,15 @@ section > h2 {
   margin: 5px 0;
   white-space: pre-wrap;
 }
+.resume-advice {
+  background: #f5f6f4;
+  border-radius: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+}
+.resume-advice .button {
+  margin-top: 4px;
+}
 .card textarea {
   margin: 10px 0 6px;
 }

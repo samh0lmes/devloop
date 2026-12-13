@@ -2,9 +2,8 @@ import { createHash } from 'node:crypto';
 import { work } from './git.ts';
 import { provisionalLimits } from './config.ts';
 import type { Run, Store } from './state.ts';
-import { deferredChecks } from './decisions.ts';
 import { usageReport } from './usage.ts';
-import { browserQA, browserQAPassed } from './browser-evidence.ts';
+import { browserQA, browserQAPassed, outstandingVerification } from './browser-evidence.ts';
 
 // Ignore heartbeats and usage ticks, but reject actions on superseded decisions or stages.
 export function controlVersion(r: Run) {
@@ -57,7 +56,9 @@ export function show(r: Run, db: Store) {
     models: r.models,
     reason: r.reason,
     implementationSummary: r.summary,
-    deferredVerification: deferredChecks(r),
+    deferredVerification: outstandingVerification(r),
+    verificationArtifacts: r.qaArtifacts?.head === r.head ? r.qaArtifacts?.directory : undefined,
+    checks: r.checks?.map(({ name, exit, status }) => ({ name, exit, status })),
     browserQA: evidence && { ...evidence, passed: browserQAPassed(r) },
     qaAssessment: r.qaAssessment?.head === r.head ? r.qaAssessment : undefined,
     failureKind: r.failureKind,

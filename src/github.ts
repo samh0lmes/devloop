@@ -1,10 +1,10 @@
-import { deferredChecks } from './decisions.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Human } from './contract.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
-import { redact } from './redact.ts';
+import { body, updatePRBody } from './pr-description.ts';
+import { publishScreenshots } from './qa-artifacts.ts';
 import {
   clean,
   git,
@@ -29,64 +29,7 @@ export async function identity(r: Run, s: AbortSignal) {
   if (who.toLowerCase() !== r.p.github.account.toLowerCase())
     throw new Human('GitHub account mismatch: ' + who);
 }
-export function body(r: Run) {
-  const list = (a: string[] | undefined) =>
-    a?.length ? a.map((x) => '- ' + x).join('\n') : 'None recorded.';
-  const human = [...r.review!.humanQA];
-  const evidence = browserQA(r);
-  const passed = browserQAPassed(r);
-  const deferred = deferredChecks(r);
-  if (evidence && !passed)
-    human.push(
-      'Exercise the acceptance criteria in the running app and attach sanitized screenshots.',
-    );
-  return [
-    '<!-- devloop-run:' + r.id + ' -->',
-    r.ticket!.url || ('Local task: ' + r.ticket!.description),
-    '## Implementation',
-    r.summary!.summary,
-    '## Architectural decisions',
-    list(r.summary!.decisions),
-    '## Verification',
-    'Base `' + r.base + '` · reviewed and tested head `' + r.head + '`.',
-    'Independent code review: ' + r.review!.summary,
-    list(r.checks!.map((c) => c.name + ' — exit ' + c.exit)),
-    ...(r.ci?.head === r.head && r.ci?.url
-      ? ['GitHub Actions: ' + r.ci.conclusion + ' · ' + r.ci.url]
-      : []),
-    ...(deferred.length ? [
-      '## Deferred verification',
-      list(deferred.map(({ description, checks }) => 'Blocked — ' + description +
-        (checks.length ? ' Checks: ' + checks.join(', ') + '.' : ''))),
-    ] : []),
-    '## Browser QA',
-    evidence
-      ? passed
-        ? 'All required browser scenarios passed on this revision.'
-        : 'Required browser scenarios remain unverified.'
-      : 'No configured browser trigger matched. Browser flows were not run.',
-    ...(evidence
-      ? [
-          ...evidence.issues.map((issue) => '- ' + issue),
-          ...evidence.scenarios.map((scenario) =>
-            '- ' + scenario.id + ' — ' + scenario.status +
-            '. Steps ' + scenario.steps + '. Expected ' + scenario.expected + '. Observed ' +
-            (scenario.observed ?? 'no recorded observation') + '.'
-          ),
-        ]
-      : []),
-    '## Known limitations',
-    list([
-      ...r.summary!.limitations,
-      ...(r.dependencies ?? []).filter(({ scope }) => scope !== 'verification')
-        .map(({ description }) => 'Dependency — ' + description),
-      ...r.review!.findings.map((f) => f.file + ' — ' + f.explanation),
-    ]),
-    ...(human.length
-      ? ['## Human QA', human.map((x) => '- [ ] ' + x).join('\n')]
-      : []),
-  ].map(redact).join('\n\n');
-}
+export { body } from './pr-description.ts';
 interface Pull {
   number: number;
   url: string;
@@ -130,6 +73,15 @@ async function lookup(r: Run, s: AbortSignal): Promise<Pull | undefined> {
     throw new Human('Existing PR differs from this run: ' + pr.url);
   return pr;
 }
+async function refreshDescription(r: Run, pr: Pull, s: AbortSignal) {
+  const description = updatePRBody(r, pr.body);
+  if (description === pr.body) return;
+  await gh(r, [
+    'api', '--method', 'PATCH', 'repos/' + r.p.github.repo + '/pulls/' + pr.number,
+    '--input', '-',
+  ], s, JSON.stringify({ body: description }));
+}
+
 async function currentPR(r: Run, s: AbortSignal) {
   const pr = await lookup(r, s);
   if (
@@ -151,8 +103,9 @@ export async function publish(r: Run, s: AbortSignal) {
   if (r.pr && !existing)
     throw new Human('Previously published PR cannot be found');
   const ref = 'refs/heads/' + r.branch;
+  const origin = await checkRepo(r, s);
   const refs = await git(
-    [...remoteArgs, 'ls-remote', await checkRepo(r, s), 'refs/heads/' + r.p.base, ref],
+    [...remoteArgs, 'ls-remote', origin, 'refs/heads/' + r.p.base, ref],
     s,
     undefined,
     ghEnv(r),
@@ -176,12 +129,13 @@ export async function publish(r: Run, s: AbortSignal) {
     )
       throw new Human('Run branch or draft changed outside Devloop');
     await git(
-      [...remoteArgs, 'push', await checkRepo(r, s), r.head + ':' + ref],
+      [...remoteArgs, 'push', origin, r.head + ':' + ref],
       s,
       work(r),
       ghEnv(r),
     );
   }
+  await publishScreenshots(r, s);
   if (!existing)
     await gh(
       r,
@@ -203,9 +157,20 @@ export async function publish(r: Run, s: AbortSignal) {
       s,
       body(r),
     );
-  const pr = await currentPR(r, s);
-  r.publishedHead = r.head;
-  return pr.url;
+  for (const backoff of [250, 500, 1000, 2000, 0]) {
+    const pr = await lookup(r, s);
+    if (pr?.headRefOid === r.head) {
+      if (existing) await refreshDescription(r, pr, s);
+      r.publishedHead = r.head;
+      return pr.url;
+    }
+    // The pull request index may still report the previous push.
+    if (!backoff || (pr && pr.headRefOid !== r.publishedHead)) break;
+    const remoteHead = await git([...remoteArgs, 'ls-remote', origin, ref], s, undefined, ghEnv(r));
+    if (remoteHead !== r.head + '\t' + ref) break;
+    await delay(backoff, undefined, { signal: s });
+  }
+  throw new Human('PR head does not match the reviewed and tested revision');
 }
 
 interface ActionRun {
@@ -300,6 +265,7 @@ export async function checkCI(
         ci.url = run.html_url;
         ci.conclusion = run.conclusion ?? 'unknown';
         db.save(r, 'workflow_completed', { ...ci });
+        if (ci.conclusion !== 'success') await refreshDescription(r, await currentPR(r, s), s);
         if (ci.conclusion === 'success') return;
         if (ci.conclusion === 'failure') {
           const jobs = JSON.parse(
@@ -367,22 +333,13 @@ export async function handoff(r: Run, s: AbortSignal) {
         'Workflow changed after verification. Inspect ' + r.ci!.url,
       );
   }
-  if (pr.body !== body(r))
-    await gh(
-      r,
-      [
-        'api',
-        '--method',
-        'PATCH',
-        'repos/' + r.p.github.repo + '/pulls/' + pr.number,
-        '--input',
-        '-',
-      ],
-      s,
-      JSON.stringify({ body: body(r) }),
-    );
+  await publishScreenshots(r, s);
+  pr = await currentPR(r, s);
+  await refreshDescription(r, pr, s);
   if (browserQA(r) && !browserQAPassed(r))
     throw new Human('Browser QA is unverified for this revision. Handoff withheld.');
+  if (r.checks?.some(({ status }) => status === 'blocked'))
+    throw new Human('Configured verification is blocked for this revision. Handoff withheld.');
   pr = await currentPR(r, s);
   if (pr.isDraft)
     await gh(
