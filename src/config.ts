@@ -168,7 +168,12 @@ export const projectSchema = z.strictObject({
         }).default({ path: '/', timeoutSeconds: 900 }),
         prepare: z.array(argv).default([]),
         // Names of environment variables holding a throwaway test account.
-        login: z.strictObject({ email: envKey, password: envKey }).optional(),
+        login: z.strictObject({
+          email: envKey,
+          password: envKey,
+          // Used when the named variable is unset, for shared lower-environment test accounts.
+          defaults: z.strictObject({ email: z.string().min(1).optional(), password: z.string().min(1).optional() }).optional(),
+        }).optional(),
       }).optional(),
       screenshotPublisher: z.strictObject({
         argv: argv.refine(([executable]) => isAbsolute(executable), 'use an absolute publisher executable'),
@@ -344,3 +349,7 @@ export const example = {
     },
   },
 };
+
+export function loginCredential(login: { email: string; password: string; defaults?: { email?: string; password?: string } }, field: 'email' | 'password') {
+  return process.env[login[field]] || login.defaults?.[field];
+}

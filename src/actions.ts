@@ -487,13 +487,15 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       const isolated = browser?.isolated;
       const browserEnvironments = isolated
         ? [isolated.env, ...isolated.services.map(({ env }) => env)]
-        : [r.p.checkEnv, ...(browser?.external?.login ? [browser.external.login] : [])];
+        : [r.p.checkEnv, ...(browser?.external?.login ? [{ email: browser.external.login.email, password: browser.external.login.password }] : [])];
       const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
       const redact = (value: string) => {
         for (const ref of browserRefs) {
           const secret = process.env[ref];
           if (secret) value = value.replaceAll(secret, '[redacted]');
         }
+        const fallback = browser?.external?.login?.defaults?.password;
+        if (fallback) value = value.replaceAll(fallback, '[redacted]');
         return redactSecrets(value);
       };
       const artifactsRoot = join(r.dir, 'artifacts');
