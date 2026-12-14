@@ -105,7 +105,7 @@ export async function runExternalBrowser(
       let report: z.infer<typeof verdict>;
       try {
         const result = await command('claude', [
-          '-p', ...(qaModel !== 'default' ? ['--model', qaModel] : []), '--output-format', 'json', '--json-schema', schema, '--strict-mcp-config', '--mcp-config', mcp,
+          '-p', '--no-session-persistence', ...(qaModel !== 'default' ? ['--model', qaModel] : []), '--output-format', 'json', '--json-schema', schema, '--strict-mcp-config', '--mcp-config', mcp,
           '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__playwright__*',
           '--setting-sources', 'user', '--max-turns', '40',
         ], { cwd: scratch, env: agentEnv(), input: prompt(r, scenario, file, url), signal,
