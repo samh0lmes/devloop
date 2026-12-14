@@ -76,6 +76,7 @@ export async function runExternalBrowser(
   const external = r.p.browser!.external!;
   const claude = (r.models.qa ?? r.models.implementation).provider ?? 'codex';
   if (claude !== 'claude') throw new Infrastructure('External browser QA currently requires the Claude provider.');
+  const qaModel = (r.models.qa ?? r.models.implementation).model;
   const login = external.login;
   for (const name of login ? [login.email, login.password] : [])
     if (!process.env[name]) throw new Infrastructure('Missing ' + name + ' for the browser test account.');
@@ -103,7 +104,7 @@ export async function runExternalBrowser(
       let report: z.infer<typeof verdict>;
       try {
         const result = await command('claude', [
-          '-p', '--output-format', 'json', '--json-schema', schema, '--strict-mcp-config', '--mcp-config', mcp,
+          '-p', ...(qaModel !== 'default' ? ['--model', qaModel] : []), '--output-format', 'json', '--json-schema', schema, '--strict-mcp-config', '--mcp-config', mcp,
           '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__playwright__*',
           '--setting-sources', 'user', '--max-turns', '40',
         ], { cwd: scratch, env: agentEnv(), input: prompt(r, scenario, file, url), signal,
