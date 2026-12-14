@@ -50,8 +50,19 @@ probe. To verify Linear, add --linear-ticket <a ticket I can read>.
 Doctor checks access and runner prerequisites. Report which app checks
 actually ran. Keep project-specific config, logs, and credentials private.
 
+Then ask whether I want any optional settings, one short question at a time,
+and apply only what I choose (see Optional settings in README.md): PR
+description format, automatic handling of PR review comments, reviewer and
+implementation guidance files, and default budgets.
+
 Run devloop ui and give me the exact local URL it prints. Leave it running
 and show me how to open New Run. Ask before starting the first workflow.
+
+Finish with a short primer, tailored to my project and settings: what Devloop
+does at each stage (fetch the ticket, implement, review, verify, open a draft
+PR), what I decide versus what it does, how to start my first run from New Run
+or devloop run, where to watch progress and answer questions, and how to
+cancel or resume.
 ```
 
 ## Open the dashboard
@@ -406,3 +417,16 @@ Set `autoReviews: true` on a project (or use **Settings** in the dashboard) and 
 ## Reviewer guidance
 
 The reviewer prompt includes `.devloop/review.md` from the target repository when it exists, then any paths in the project's `review.files`, then `review.instructions`. Files are read from the pinned base revision, not the branch under review, capped at 40 KB each and 120 KB total. The same text goes to Codex and Claude. Commit `.devloop/review.md` to share team-wide guidance, and keep personal additions in the private config. `implementation.files` and `implementation.instructions` work the same way for the implementer (auto-loaded `.devloop/implement.md`). Entries starting with `/` or `~/` are read from disk by Devloop, so private notes outside the repository can be included even though agents cannot read those paths.
+
+## Optional settings
+
+Everything here is optional and lives in the private project config unless noted. A setup agent should offer these after the required setup, and apply only what you choose.
+
+| Setting | What it does |
+| --- | --- |
+| `prFormat: "template"` | Writes PR descriptions with `### Description`, `### Reason/Reference` and `### Testing` headings, for repositories that validate them. |
+| `autoReviews`, `reviewSignature` | Polls each PR until it merges, then fixes, replies to and resolves new review threads. Also a toggle in dashboard **Settings**. |
+| `review` / `implementation` with `files` and `instructions` | Extra guidance for the reviewer or implementer. Paths are repository-relative, or `/` and `~/` for private notes. Commit `.devloop/review.md` or `.devloop/implement.md` to share guidance with a team. |
+| Default budgets | Tokens, review rounds, minutes and other limits for future runs, in dashboard **Settings** or `limits` in the config. |
+| `manualQA` | Holds the PR as a draft until you approve the tested revision. |
+| `devloop run --base BRANCH` | Starts from and targets a branch other than the project default, for stacked work. Also a New Run field. |
