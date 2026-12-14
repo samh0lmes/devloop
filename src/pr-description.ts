@@ -100,7 +100,8 @@ function sections(r: Run, earlyDraft: boolean) {
           : evidence.attempted ? 'No eligible screenshot was captured. See the browser results for setup or execution errors.' : 'No screenshot was captured because browser execution did not run.']
         : []),
     ]);
-    put('screenshots', 'Screenshots', [
+    // The external browser runner captures no screenshots, so an empty section would only repeat that.
+    if (!r.p?.browser?.external || images.length || qa?.issues.length || qa?.uploadIssues?.length) put('screenshots', 'Screenshots', [
       ...images.map(({ label, url }) => '**' + line(label) + '**\n\n![' + line(label) + '](' + link(url) + ')'),
       ...(imageIssues.length ? [list(imageIssues.map((issue) => line(issue)))] : []),
     ].join('\n\n'));
@@ -166,7 +167,7 @@ function sections(r: Run, earlyDraft: boolean) {
     ...(r.dependencies ?? []).filter(({ scope }) => scope !== 'verification')
       .map(({ description }) => 'Dependency — ' + line(description)),
     ...(r.summary?.limitations ?? []).filter((item) =>
-      !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence)\b/i.test(item))
+      !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence|browser qa|tests? (?:were |was )?not run|no shell)\b/i.test(item))
       .map((item) => 'Implementation limitation — ' + line(item)),
     ...(r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
       .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation)),
