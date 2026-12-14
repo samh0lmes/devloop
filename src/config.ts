@@ -138,7 +138,17 @@ export const projectSchema = z.strictObject({
     .optional(),
   setup: z.array(argv).default([]),
   teardown: z.array(argv).default([]),
-  checks: z.array(z.strictObject({ name: z.string().min(1), argv })).min(1),
+  checks: z.array(z.strictObject({
+    name: z.string().min(1),
+    argv,
+    // Run on this machine instead of in the verification image, for example a remote
+    // runner such as `cocam blinc lint`. {changed} expands to the changed files, and
+    // {pr}, {head}, {branch} and {ticket} are substituted.
+    host: z.boolean().optional(),
+    extensions: z.array(z.string().regex(/^\.\w+$/)).optional(),
+    // Wait for a CI check-run on the head commit (for example a preview deploy) first.
+    waitForCheckRun: z.strictObject({ name: z.string().min(1), timeoutSeconds: z.int().min(30).max(3600).default(900) }).optional(),
+  })).min(1),
   browser: z
     .strictObject({
       paths: z.array(z.string()),

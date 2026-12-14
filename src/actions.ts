@@ -12,6 +12,7 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
@@ -439,6 +440,18 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         );
         if (!enabled.has(c.name)) {
           result.push({ name: c.name, command: args, exit: null, status: 'skipped', output: 'Verification deferred.' });
+          continue;
+        }
+        if (c.host) {
+          try {
+            const hostResult = await runHostCheck(r, c, s, redactSecrets);
+            result.push(hostResult);
+            if (hostResult.exit) break;
+          } catch (error) {
+            if (!(error instanceof Infrastructure) || s.aborted) throw error;
+            result.push({ name: c.name, command: args, exit: null, status: 'blocked',
+              output: redactSecrets(error.message).slice(-1000) });
+          }
           continue;
         }
         try {

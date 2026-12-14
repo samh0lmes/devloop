@@ -3,6 +3,8 @@ import { runAgent } from './agent.ts';
 import { Human } from './contract.ts';
 import { checkRepo, ghEnv, git, remoteArgs, work } from './git.ts';
 import { gh, identity } from './github.ts';
+import { runHostCheck, type HostCheck } from './host-check.ts';
+import { redact } from './redact.ts';
 import type { Run, Store } from './state.ts';
 
 const threadQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
@@ -15,6 +17,7 @@ const reply = z.object({
   outcome: z.enum(['fixed', 'answered', 'needs_human']),
   reply: z.string().min(1).max(4000),
 });
+const checkFix = z.object({ summary: z.string().max(2000), commitMessage: z.string().max(200) });
 export const reviewFix = z.object({
   summary: z.string().max(2000),
   commitMessage: z.string().max(200),
@@ -76,7 +79,7 @@ async function mutate(r: Run, s: AbortSignal, query: string, vars: Record<string
     ...Object.entries(vars).flatMap(([k, v]) => ['-f', k + '=' + v])], s);
 }
 
-export async function addressReviews(r: Run, db: Store, s: AbortSignal, sign?: string) {
+export async function addressReviews(r: Run, db: Store, s: AbortSignal, sign?: string, checks?: HostCheck[]) {
   if (!r.pr || !r.head || !['done', 'awaiting_manual_qa'].includes(r.status))
     throw new Human('Review comments can be addressed on a published, idle run.');
   await identity(r, s);
@@ -115,6 +118,34 @@ export async function addressReviews(r: Run, db: Store, s: AbortSignal, sign?: s
     const subject = result.commitMessage.replace(/\s+/g, ' ').trim() || 'Address review feedback for ' + r.key;
     await git(['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost', 'commit', '-m', subject,
       '-m', 'Devloop-Review-Fix: ' + r.id], s, cwd);
+    pushed = await git(['rev-parse', 'HEAD'], s, cwd);
+    await git([...remoteArgs, 'push', origin, pushed + ':' + ref], s, cwd, ghEnv(r));
+    r.head = r.publishedHead = pushed;
+  }
+  // Host checks (for example remote lint) run on the pushed commit; give the agent two tries to clear them.
+  const hostChecks = (checks ?? r.p.checks).filter((check) => check.host);
+  for (let attempt = 0; pushed && hostChecks.length && attempt < 2; attempt++) {
+    let failure: string | undefined;
+    try {
+      for (const check of hostChecks) {
+        const result = await runHostCheck(r, check, s, redact);
+        if (result.exit) { failure = result.name + ' failed:\n' + result.output; break; }
+      }
+    } catch (error) {
+      db.save(r, 'review_checks_unavailable', { message: (error as Error).message.slice(0, 300) });
+      break;
+    }
+    if (!failure) break;
+    const fix = checkFix.parse((await runAgent({
+      role: 'implementation', model: r.models.implementation, cwd, schema: checkFix, signal: s, timeout: 20 * 60000,
+      session: r.session && r.nativeSessions?.implementation?.includes(r.session) ? r.session : undefined,
+      prompt: 'A check failed on your last commit. Fix the reported problems by editing files; do not run git. Return a one-line commitMessage and a short summary.\n' + failure,
+      onSession(id) { r.session = id; },
+    })).value);
+    await git(['add', '-A', '--', '.'], s, cwd);
+    if (!(await git(['diff', '--cached', '--name-only'], s, cwd))) break;
+    await git(['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost', 'commit', '-m',
+      fix.commitMessage.replace(/\s+/g, ' ').trim() || 'Fix failing checks for ' + r.key, '-m', 'Devloop-Review-Fix: ' + r.id], s, cwd);
     pushed = await git(['rev-parse', 'HEAD'], s, cwd);
     await git([...remoteArgs, 'push', origin, pushed + ':' + ref], s, cwd, ghEnv(r));
     r.head = r.publishedHead = pushed;

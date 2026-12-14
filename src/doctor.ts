@@ -81,7 +81,23 @@ export async function doctor(r: Run, key?: string): Promise<Row[]> {
         return { name, ok: true, status: 'unverified', detail: 'Pass --linear-ticket with a ticket you can read to verify headless access.' };
       })());
     }
-    if (r.p.browser?.flows.length) {
+    if (r.p.browser?.external) {
+      check('External browser QA prerequisites', async () => {
+        const external = r.p.browser!.external!;
+        const problems: string[] = [];
+        if ((r.models.qa ?? r.models.implementation).provider !== 'claude') problems.push('the Claude provider is required');
+        for (const name of external.login ? [external.login.email, external.login.password] : [])
+          if (!process.env[name]) problems.push(name + ' is not set in this shell');
+        const chrome = process.platform === 'darwin'
+          ? (await command('test', ['-d', '/Applications/Google Chrome.app'], { env: hostEnv(), signal })).code === 0
+          : (await command('sh', ['-c', 'command -v google-chrome || command -v chromium'], { env: hostEnv(), signal })).code === 0;
+        if (!chrome) problems.push('Google Chrome is not installed');
+        for (const bin of [...new Set(['npx', ...external.prepare.map((argv) => argv[0])])]) {
+          if ((await command('sh', ['-c', 'command -v "$0"', bin], { env: hostEnv(), signal })).code) problems.push(bin + ' is not on PATH');
+        }
+        if (problems.length) throw new Error(problems.join('; '));
+      });
+    } else if (r.p.browser?.flows.length) {
       check('Browser runner prerequisites', async () => {
         const browser = r.p.browser!;
         const probe = readFileSync(new URL('./verification-probe.mjs', import.meta.url), 'utf8');

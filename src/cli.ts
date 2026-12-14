@@ -476,7 +476,7 @@ async function main() {
       }
       if (cmd === 'address-reviews') {
         if (db.cancelled(key)) throw Error('Run is cancelled');
-        const result = await addressReviews(r, db, AbortSignal.timeout(30 * 60000), p.reviewSignature);
+        const result = await addressReviews(r, db, AbortSignal.timeout(30 * 60000), p.reviewSignature, p.checks);
         console.log(result.state === 'OPEN'
           ? 'Addressed ' + result.handled + ' review thread(s) on ' + key + (result.pushed ? ' and pushed ' + result.pushed.slice(0, 7) : '')
           : 'Pull request is ' + result.state.toLowerCase());
