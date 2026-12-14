@@ -132,6 +132,19 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
   );
   // An advanced base does not block publication; rebase the branch afterwards if needed.
   const prior = remote.get(ref);
+  if (prior && prior !== r.head && prior !== r.publishedHead && (!existing || existing.headRefOid === prior)) {
+    // Commits pushed to the run branch outside Devloop are adopted when they build on this head.
+    const cwd = work(r);
+    await git([...remoteArgs, 'fetch', '--no-tags', origin, ref], s, cwd, ghEnv(r));
+    const descends = await command('git', ['merge-base', '--is-ancestor', r.head, prior], { cwd, signal: s });
+    if (descends.code === 0) {
+      await git(['merge', '--ff-only', prior], s, cwd);
+      r.head = prior;
+      r.publishedHead = prior;
+      r.approval = undefined;
+      r.verified = undefined;
+    }
+  }
   if (prior !== r.head) {
     if (
       prior !== r.publishedHead ||
