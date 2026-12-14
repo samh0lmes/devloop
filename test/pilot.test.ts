@@ -8,6 +8,8 @@ import {
   readFileSync,
   rmSync,
   realpathSync,
+  readdirSync,
+  lstatSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,7 +21,8 @@ import { recordResponse } from '../src/human.ts';
 import { actions } from '../src/actions.ts';
 import { execute } from '../src/engine.ts';
 import { Store, newRun } from '../src/state.ts';
-async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', manualQA = false) {
+const SENTINEL = 'SENTINEL-pw-9d41e07b';
+async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 'external', manualQA = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'devloop-pilot-')));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const primary = join(dir, 'primary'),
@@ -81,6 +84,13 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
       if (${browserCase === 'missing'}) process.exit(0);
       console.log('DEVLOOP_QA ' + JSON.stringify({ id: scenario.id, status, observed: 'Fixture value ' + value }));
     `]],
+  };
+  if (browserCase === 'external') p.browser = {
+    labels: [], paths: [], start: [], flows: [],
+    external: {
+      url: 'https://app-{pr}.example.test', ready: { checkRun: '', path: '/up', timeoutSeconds: 60 }, prepare: [],
+      login: { email: 'LEAK_EMAIL', password: 'LEAK_PASSWORD', defaults: { email: 'qa@example.test', password: SENTINEL } },
+    },
   };
   g(['remote', 'add', 'origin', 'https://github.com/fixture/main.git']);
   const file = (name: string, source: string) =>
@@ -157,6 +167,12 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
    process.exit(cp.spawnSync(ex,actual,{cwd,stdio:'inherit'}).status??1);
  `,
   );
+  file('claude', header + `
+ const prompt=fs.readFileSync(0,'utf8');
+ const secret=/password (\\S+)\\./.exec(prompt)?.[1]??'missing';
+ fs.appendFileSync(root+'/claude-prompts',prompt+'\\n');
+ console.log(JSON.stringify({structured_output:{status:'passed',observed:'Signed in with '+secret+' and read the value'}}));
+ `);
   file('codex', header + `
  const cwd=process.cwd();
  if (args.includes('--version')) { console.log('codex fixture'); process.exit(); }
@@ -217,7 +233,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
     else process.env.CODEX_HOME = previousCodex;
     delete process.env.FIXTURE_GITHUB;
   });
-  const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, {}), {
+  const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, browserCase === 'external' ? { qa: { provider: 'claude' } } : {}), {
       ...cfg.limits,
       reviews: manualQA ? 6 : cfg.limits.reviews,
       infraRetries: 4,
@@ -238,6 +254,9 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
       checks: ['check:Native runner check'], blocksProgress: false,
     }];
   }
+  const realFetch = globalThis.fetch;
+  if (browserCase === 'external') globalThis.fetch = (async () => new Response('', { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
   const sig = new AbortController().signal;
   await execute(r, actions(r, db, sig), db, sig);
   assert.equal(r.status, 'awaiting_human_input', r.reason);
@@ -305,6 +324,25 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
   assert.equal(r.ci?.head, r.head);
   assert.equal(r.ci?.conclusion, 'success');
   assert.equal(r.browserEvidence?.head, r.head);
+  if (browserCase === 'external') {
+    assert.match(r.browserEvidence?.scenarios[0].observed ?? '', /Signed in with \[redacted\] and read the value/);
+    assert.match(readFileSync(join(dir, 'claude-prompts'), 'utf8'), new RegExp(SENTINEL));
+    const leaks: string[] = [];
+    const scan = (path: string) => {
+      for (const name of readdirSync(path)) {
+        if (['primary', 'remote.git', 'bin', 'claude-prompts', 'codex'].includes(name) || name.startsWith('state.sqlite')) continue;
+        const full = join(path, name);
+        if (lstatSync(full).isDirectory()) scan(full);
+        else if (readFileSync(full).includes(SENTINEL)) leaks.push(full);
+      }
+    };
+    scan(dir);
+    assert.deepEqual(leaks, [], 'sentinel found in files');
+    const events = db.db.prepare('SELECT payload FROM events').all().map((row) => String(row.payload));
+    assert.equal(events.filter((payload) => payload.includes(SENTINEL)).length, 0, 'sentinel found in events');
+    assert.ok(!JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body.includes(SENTINEL));
+    return;
+  }
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
   const final = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
   assert.match(final.body, /All required browser scenarios passed/);
@@ -387,5 +425,7 @@ test('pilot routes a failed browser scenario from a zero-exit flow through a fix
 test('pilot holds a draft when a zero-exit flow supplies no scenario observation',
   (t) => pilot(t, 'missing'));
 
+test('external browser QA never persists the login password in files, events or the PR description',
+  (t) => pilot(t, 'external'));
 test('manual QA feedback resumes the same agent, branch and draft before approval',
   (t) => pilot(t, 'fail', true));

@@ -446,3 +446,9 @@ Everything here is optional and lives in the private project config unless noted
 | Default budgets | Tokens, review rounds, minutes and other limits for future runs, in dashboard **Settings** or `limits` in the config. |
 | `manualQA` | Holds the PR as a draft until you approve the tested revision. |
 | `devloop run --base BRANCH` | Starts from and targets a branch other than the project default, for stacked work. Also a New Run field. |
+
+## Browser QA credentials
+
+`browser.external.login` names the environment variables that hold the test account's email and password. Optional `defaults` supplies a fallback value when a variable is unset, for shared lower-environment accounts. A password in `defaults` is stored in plaintext, so keep `config.json` owner-only (`chmod 600`); `devloop doctor` flags a looser file. Each run also snapshots its project config into `state.sqlite` inside the owner-only home, so the password is stored there too.
+
+Devloop redacts the configured password from browser results, logs, artifacts and PR descriptions, and starts the browser agent with `--no-session-persistence`, so Claude Code does not write a local transcript of the sign-in. That only covers local storage. Devloop cannot guarantee how the model provider retains prompts, so use a throwaway lower-environment account, never a production credential.
