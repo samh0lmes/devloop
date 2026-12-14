@@ -16,6 +16,7 @@ export function protectProject(p: Project) {
     p.claude?.apiKeyEnv,
   ];
   for (const ref of refs) if (ref) protectSecret(process.env[ref]);
+  protectSecret(p.browser?.external?.login?.defaults?.password);
   const isolated = p.browser?.isolated;
   for (const env of [p.checkEnv, isolated?.env, ...(isolated?.services.map((service) => service.env) ?? [])]) {
     for (const [name, ref] of Object.entries(env ?? {})) {

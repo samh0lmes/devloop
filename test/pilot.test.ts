@@ -255,6 +255,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
     }];
   }
   const realFetch = globalThis.fetch;
+  if (browserCase === 'external') {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ projects: { demo: { browser: { external: { login: { defaults: { email: 'qa@example.test', password: SENTINEL } } } } } } }));
+    process.env.DEVLOOP_HOME = dir;
+    t.after(() => { delete process.env.DEVLOOP_HOME; });
+  }
   if (browserCase === 'external') globalThis.fetch = (async () => new Response('', { status: 200 })) as typeof fetch;
   t.after(() => { globalThis.fetch = realFetch; });
   const sig = new AbortController().signal;
@@ -330,7 +335,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
     const leaks: string[] = [];
     const scan = (path: string) => {
       for (const name of readdirSync(path)) {
-        if (['primary', 'remote.git', 'bin', 'claude-prompts', 'codex'].includes(name) || name.startsWith('state.sqlite')) continue;
+        if (['primary', 'remote.git', 'bin', 'claude-prompts', 'codex', 'config.json'].includes(name) || name.startsWith('state.sqlite')) continue;
         const full = join(path, name);
         if (lstatSync(full).isDirectory()) scan(full);
         else if (readFileSync(full).includes(SENTINEL)) leaks.push(full);
@@ -340,6 +345,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
     assert.deepEqual(leaks, [], 'sentinel found in files');
     const events = db.db.prepare('SELECT payload FROM events').all().map((row) => String(row.payload));
     assert.equal(events.filter((payload) => payload.includes(SENTINEL)).length, 0, 'sentinel found in events');
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM runs WHERE data LIKE ?').get('%' + SENTINEL + '%')?.n, 0, 'sentinel found in run snapshot');
     assert.ok(!JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body.includes(SENTINEL));
     return;
   }

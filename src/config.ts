@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 export const safeName = z.string().regex(/^[a-z][a-z0-9_-]{0,60}$/);
 const envKey = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
@@ -350,6 +352,22 @@ export const example = {
   },
 };
 
-export function loginCredential(login: { email: string; password: string; defaults?: { email?: string; password?: string } }, field: 'email' | 'password') {
-  return process.env[login[field]] || login.defaults?.[field];
+type Login = { email: string; password: string; defaults?: { email?: string; password?: string } };
+
+/** Default login values come from the current private config, never from a run's saved project snapshot. */
+export function liveLoginDefaults(project: string): { email?: string; password?: string } | undefined {
+  try {
+    const file = join(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'), 'config.json');
+    return JSON.parse(readFileSync(file, 'utf8')).projects?.[project]?.browser?.external?.login?.defaults;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loginCredential(login: Login, field: 'email' | 'password', project: string) {
+  return process.env[login[field]] || liveLoginDefaults(project)?.[field];
+}
+
+export function missingLoginMessage(login: Login, field: 'email' | 'password', project: string) {
+  return 'No ' + field + ' for the browser test account. Set ' + login[field] + ' in the shell that starts Devloop, or set browser.external.login.defaults.' + field + ' on project ' + project + ' in config.json.';
 }

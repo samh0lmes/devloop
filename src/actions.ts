@@ -4,7 +4,7 @@ import { decisionContext } from './human.ts';
 import { deferredChecks, verificationMode } from './decisions.ts';
 import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
 import { review, implementation, qaAssessment, resultContract, Human, Infrastructure } from './contract.ts';
-import { agentProvider, type Model } from './config.ts';
+import { agentProvider, liveLoginDefaults, type Model } from './config.ts';
 import { Store, type Run, type Check } from './state.ts';
 import { browserContainer, container, sweep, prepareNetwork } from './container.ts';
 import { withLease } from './leases.ts';
@@ -484,7 +484,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         ).split('\n'),
       );
       const browser = r.p.browser;
-      const redact = browserRedactor(r.p);
+      const redact = browserRedactor(r.p, r.project);
       const artifactsRoot = join(r.dir, 'artifacts');
       mkdirSync(artifactsRoot, { recursive: true, mode: 0o700 });
       const directory = mkdtempSync(join(artifactsRoot, 'qa-'));
@@ -601,19 +601,19 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
   };
 }
 
-export function browserRedactor(p: Run['p']) {
+export function browserRedactor(p: Run['p'], project: string) {
   const browser = p.browser;
   const isolated = browser?.isolated;
   const browserEnvironments = isolated
     ? [isolated.env, ...isolated.services.map(({ env }) => env)]
     : [p.checkEnv, ...(browser?.external?.login ? [{ email: browser.external.login.email, password: browser.external.login.password }] : [])];
   const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
+  const fallback = liveLoginDefaults(project)?.password;
   return (value: string) => {
     for (const ref of browserRefs) {
       const secret = process.env[ref];
       if (secret) value = value.replaceAll(secret, '[redacted]');
     }
-    const fallback = browser?.external?.login?.defaults?.password;
     if (fallback) value = value.replaceAll(fallback, '[redacted]');
     return redactSecrets(value);
   };

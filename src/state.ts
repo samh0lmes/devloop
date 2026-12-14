@@ -193,6 +193,13 @@ export function newRun(
     dir: join(root, name, 'runs', id),
   };
 }
+/** Login default values live only in the private config; a run's saved snapshot never carries them. */
+export function withoutCredentials<T extends { p?: Project }>(r: T): T {
+  const login = r.p?.browser?.external?.login;
+  if (!login?.defaults) return r;
+  const { defaults: _removed, ...rest } = login;
+  return { ...r, p: { ...r.p!, browser: { ...r.p!.browser!, external: { ...r.p!.browser!.external!, login: rest } } } };
+}
 export class Store {
   db: DatabaseSync;
   path: string;
@@ -216,6 +223,21 @@ export class Store {
       PRIMARY KEY(run,thread,response));
     CREATE INDEX IF NOT EXISTS response_turn ON responses(run,thread,codex_turn);
     CREATE TABLE IF NOT EXISTS events(n INTEGER PRIMARY KEY,ticket TEXT,time TEXT,stage TEXT,payload TEXT);`);
+    this.scrubCredentials();
+  }
+  // Rewrites snapshots saved before login defaults were kept out of them. History is kept.
+  private scrubCredentials() {
+    const rows = this.db.prepare(`SELECT ticket,data FROM runs WHERE data LIKE '%"defaults"%'`).all();
+    let changed = false;
+    for (const row of rows) {
+      const run = JSON.parse(String(row.data)) as Run;
+      const clean = withoutCredentials(run);
+      if (clean === run) continue;
+      this.db.prepare('UPDATE runs SET data=? WHERE ticket=?').run(JSON.stringify(clean), row.ticket);
+      changed = true;
+    }
+    // Rewriting alone leaves the old bytes in free pages and the WAL.
+    if (changed) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM');
   }
   lock(key?: string) {
     if (key) {
@@ -302,7 +324,7 @@ export class Store {
     r.clockAt = now;
     this.db
       .prepare("UPDATE runs SET data=? WHERE ticket=? AND cancel<>1 AND json_extract(data,'$.id')=?")
-      .run(privateJSON(r), r.key, r.id);
+      .run(privateJSON(withoutCredentials(r)), r.key, r.id);
   }
   save(r: Run, event: string, data: unknown = {}) {
     protectProject(r.p);
@@ -316,7 +338,7 @@ export class Store {
         .prepare(
           'INSERT INTO runs(ticket,data) VALUES(?,?) ON CONFLICT(ticket) DO UPDATE SET data=excluded.data',
         )
-        .run(r.key, privateJSON(r));
+        .run(r.key, privateJSON(withoutCredentials(r)));
       this.db
         .prepare(
           'INSERT INTO events(ticket,time,stage,payload) VALUES(?,?,?,?)',
