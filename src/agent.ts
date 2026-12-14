@@ -151,6 +151,7 @@ export async function runAgent(r: AgentRequest) {
   const scratch = mkdtempSync(join(tmpdir(), 'devloop-agent-'));
   try {
     const schema = JSON.stringify(z.toJSONSchema(r.schema, {
+      target: 'draft-7',
       override({ jsonSchema }) {
         // Native structured output requires every property. Nullable fields let
         // the agent omit a value while the parser still accepts saved results.

@@ -4,15 +4,21 @@ Devloop runs a Linear ticket or a task description through implementation, indep
 
 ## Setup with an agent
 
-Copy this prompt into your coding agent from any directory. Replace the placeholder with the clone URL from this repository’s **Code** menu.
+Copy this prompt into your coding agent from any directory.
 
 ```text
-Help me install and configure Devloop. Its clone URL is <paste the clone URL>.
+Help me install and configure Devloop. Its clone URL is https://www.github.com/samh0lmes/devloop.
 
-Reuse my existing Devloop checkout if it matches the URL. Otherwise clone it
+Reuse my existing Devloop checkout (check ~/devloop first) if its origin
+matches the URL, and update it with git pull --ff-only. Otherwise clone it
 into ~/devloop or another unused directory. Read Local setup and Providers in
 README.md, including Linear tickets and Verify your setup. Use
 examples/config.example.json as the starting point.
+
+If the project repository contains .devloop/SETUP.md, read it and follow its
+project-specific setup (image, checks, browser QA, guidance files) in addition
+to this prompt. Do not copy another person's private config; use it only as a
+reference and substitute my own paths, GitHub account and environment variables.
 
 Check Node, Git, Docker, gh, and the coding agent I want to use. Reuse the
 existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
@@ -49,8 +55,30 @@ probe. To verify Linear, add --linear-ticket <a ticket I can read>.
 Doctor checks access and runner prerequisites. Report which app checks
 actually ran. Keep project-specific config, logs, and credentials private.
 
+Set up browser QA as part of setup for any project with a web UI; do not
+skip it or leave it for later. Add the project's browser section (paths, start
+command, loopback readyUrl, flows, and isolated services and prepare commands
+when the app needs a database, schema, seeds or built assets). Make sure the
+verification image has Chromium and the app's toolchain. Write a minimal flow
+script that loads the app and emits evidence for one synthetic scenario, and
+run it in the image to prove it works. If something cannot be completed, list
+it as Blocked with the next step and who owns it. Only if the project has no
+web UI, or I decline, leave the browser section out. A browser section that
+has no working flow blocks handoff for UI changes.
+
+Then ask whether I want any optional settings, one short question at a time,
+and apply only what I choose (see Optional settings in README.md): PR
+description format, automatic handling of PR review comments, reviewer and
+implementation guidance files, and default budgets.
+
 Run devloop ui and give me the exact local URL it prints. Leave it running
 and show me how to open New Run. Ask before starting the first workflow.
+
+Finish with a short primer, tailored to my project and settings: what Devloop
+does at each stage (fetch the ticket, implement, review, verify, open a draft
+PR), what I decide versus what it does, how to start my first run from New Run
+or devloop run, where to watch progress and answer questions, and how to
+cancel or resume.
 ```
 
 ## Open the dashboard
@@ -64,7 +92,9 @@ If port 4317 is in use, run `devloop ui --port 4318` and open [http://127.0.0.1:
 Install Node 24.12+, Git, GitHub CLI, Docker, and at least one of Codex CLI or Claude Code. Reuse an authenticated CLI session or sign in with `gh auth login --hostname github.com` and either `codex login` or `claude auth login`. Use your organization’s approved sign-in and configuration for managed accounts.
 
 ```sh
-git clone 'YOUR_DEVLOOP_CLONE_URL' ~/devloop
+# Skip the clone if ~/devloop already exists with this origin; update it instead:
+#   git -C ~/devloop pull --ff-only
+git clone https://www.github.com/samh0lmes/devloop ~/devloop
 cd ~/devloop
 npm ci
 npm link
@@ -395,3 +425,24 @@ For a prepared run, `devloop doctor TICKET` checks the verification worktree mou
 ## Tests
 
 Run `npm run check` and `npm test`. Set `DEVLOOP_TEST_CHROMIUM` to a Chromium executable to run browser and dashboard UI tests. The integration fixtures use fictional projects and simulate external services and model responses. A live provider smoke test requires an authenticated account and an available model.
+
+## Review comments
+
+Set `autoReviews: true` on a project (or use **Settings** in the dashboard) and the dashboard polls each published PR once a minute until it merges or closes. Polling only calls GitHub. When an open PR has a new unresolved review thread, Devloop resumes the implementation agent, commits and pushes a fix, replies on each thread and resolves it. Threads that need a decision get a reply and stay open. Review is never re-requested. Set `reviewSignature` to append a line to every reply. Run one pass manually with `devloop address-reviews TICKET --project NAME`.
+
+## Reviewer guidance
+
+The reviewer prompt includes `.devloop/review.md` from the target repository when it exists, then any paths in the project's `review.files`, then `review.instructions`. Files are read from the pinned base revision, not the branch under review, capped at 40 KB each and 120 KB total. The same text goes to Codex and Claude. Commit `.devloop/review.md` to share team-wide guidance, and keep personal additions in the private config. `implementation.files` and `implementation.instructions` work the same way for the implementer (auto-loaded `.devloop/implement.md`). Entries starting with `/` or `~/` are read from disk by Devloop, so private notes outside the repository can be included even though agents cannot read those paths.
+
+## Optional settings
+
+Everything here is optional and lives in the private project config unless noted. A setup agent should offer these after the required setup, and apply only what you choose.
+
+| Setting | What it does |
+| --- | --- |
+| `prFormat: "template"` | Writes PR descriptions with `### Description`, `### Reason/Reference` and `### Testing` headings, for repositories that validate them. |
+| `autoReviews`, `reviewSignature` | Polls each PR until it merges, then fixes, replies to and resolves new review threads. Also a toggle in dashboard **Settings**. |
+| `review` / `implementation` with `files` and `instructions` | Extra guidance for the reviewer or implementer. Paths are repository-relative, or `/` and `~/` for private notes. Commit `.devloop/review.md` or `.devloop/implement.md` to share guidance with a team. |
+| Default budgets | Tokens, review rounds, minutes and other limits for future runs, in dashboard **Settings** or `limits` in the config. |
+| `manualQA` | Holds the PR as a draft until you approve the tested revision. |
+| `devloop run --base BRANCH` | Starts from and targets a branch other than the project default, for stacked work. Also a New Run field. |

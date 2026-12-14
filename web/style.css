@@ -461,3 +461,6 @@ dialog {
 .workspace-images figure { margin: 0; }
 .workspace-images img { width: 100%; border: 1px solid #dfe3df; border-radius: 8px; }
 .workspace-images figcaption { font-size: 0.85em; }
+.head-actions { display: flex; gap: 8px; }
+.update-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; margin: 8px 0; border: 1px solid #ddd; border-radius: 12px; }
+.update-card button { margin-left: auto; }

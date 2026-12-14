@@ -34,6 +34,9 @@ function checklist(r: Run) {
     if (scenario.status !== 'passed')
       items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
   }
+  if (!evidence && r.p && !r.p.browser)
+    for (const scenario of r.review?.browserScenarios ?? [])
+      items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
   for (const item of r.review?.manualQA ?? [])
     items.set(item.id, line(item.action, 340) + ' Expected: ' + line(item.expected, 220));
   if (!items.size) {
@@ -55,7 +58,15 @@ function commandLabel(argv: string[]) {
 
 function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
-  const put = (key: string, title: string, content: string) => entries.set(key, '## ' + title + '\n\n' + content);
+  const template = r.p?.prFormat === 'template';
+  let testing = false;
+  const put = (key: string, title: string, content: string) => {
+    if (!template) return entries.set(key, '## ' + title + '\n\n' + content);
+    const level = key === 'summary' ? '### Description' : key === 'reason' ? '### Reason/Reference' : '#### ' + title;
+    const lead = key === 'summary' || key === 'reason' || testing ? '' : '### Testing\n\n';
+    if (lead) testing = true;
+    return entries.set(key, lead + level + '\n\n' + content);
+  };
   const ticket = link(r.ticket?.url);
   const proposed = earlyDraft ? undefined : r.review?.prSummary;
   const summary = proposed?.length ? proposed : [r.ticket?.title ?? r.summary?.summary ?? r.key];
@@ -63,6 +74,12 @@ function sections(r: Run, earlyDraft: boolean) {
     ticket ? '[' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' : line(r.ticket?.title ?? r.key),
     list(summary.slice(0, 4).map((item) => line(item))),
   ].join('\n\n'));
+
+  if (template)
+    put('reason', 'Reason/Reference', ticket
+      ? 'Implements [' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' +
+        (r.ticket?.title ? ': ' + line(r.ticket.title) : '.')
+      : line(r.ticket?.title ?? r.key));
 
   if (earlyDraft) {
     put('verification', 'Verification',
@@ -83,7 +100,8 @@ function sections(r: Run, earlyDraft: boolean) {
           : evidence.attempted ? 'No eligible screenshot was captured. See the browser results for setup or execution errors.' : 'No screenshot was captured because browser execution did not run.']
         : []),
     ]);
-    put('screenshots', 'Screenshots', [
+    // The external browser runner captures no screenshots, so an empty section would only repeat that.
+    if (!r.p?.browser?.external || images.length || qa?.issues.length || qa?.uploadIssues?.length) put('screenshots', 'Screenshots', [
       ...images.map(({ label, url }) => '**' + line(label) + '**\n\n![' + line(label) + '](' + link(url) + ')'),
       ...(imageIssues.length ? [list(imageIssues.map((issue) => line(issue)))] : []),
     ].join('\n\n'));
@@ -112,7 +130,9 @@ function sections(r: Run, earlyDraft: boolean) {
       ...(displayed.length ? [list(displayed)] : []),
     ].join('\n\n'));
   } else {
-    put('browser', 'Browser QA results', 'Browser QA did not apply to this change.');
+    put('browser', 'Browser QA results', !r.p || r.p.browser
+      ? 'Browser QA did not apply to this change.'
+      : 'Browser QA is not configured for this project. Proposed scenarios are in the manual QA checklist.');
   }
 
   const manual = checklist(r);
@@ -147,7 +167,7 @@ function sections(r: Run, earlyDraft: boolean) {
     ...(r.dependencies ?? []).filter(({ scope }) => scope !== 'verification')
       .map(({ description }) => 'Dependency — ' + line(description)),
     ...(r.summary?.limitations ?? []).filter((item) =>
-      !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence)\b/i.test(item))
+      !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence|browser qa|tests? (?:were |was )?not run|no shell)\b/i.test(item))
       .map((item) => 'Implementation limitation — ' + line(item)),
     ...(r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
       .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation)),
@@ -206,7 +226,7 @@ export function updatePRBody(r: Run, existing: string, earlyDraft = false) {
     }).join('');
     if (key === 'manual' && !earlyDraft) {
       const checklist = updateChecklist(previous, next ?? '');
-      return prefix + (next || checklist !== '## Manual QA checklist' ? section(key, checklist) : '');
+      return prefix + (next || /^- \[[ xX]\] /m.test(checklist) ? section(key, checklist) : '');
     }
     if (key === 'manual') return prefix + block;
     return prefix + (hash(previous) === checksum ? next ? section(key, next) : '' : block);

@@ -47,6 +47,15 @@ export type AgentStage = (typeof stageNames)[number];
 export function agentProvider(m: Model) {
   return m.provider ?? 'codex';
 }
+// Repository-relative paths come from the base revision. Absolute and ~/ paths are read
+// from disk by Devloop, so they can hold private notes the agents cannot read themselves.
+const guidance = z.strictObject({
+  instructions: z.string().max(20000).optional(),
+  files: z.array(z.string().min(1).max(300).refine(
+    (path) => !path.split('/').includes('..'),
+    'paths cannot contain ..',
+  )).max(20).optional(),
+});
 const limits = z.strictObject({
   reviews: z.int().min(1).max(20),
   infraRetries: z.int().min(0).max(10),
@@ -129,7 +138,17 @@ export const projectSchema = z.strictObject({
     .optional(),
   setup: z.array(argv).default([]),
   teardown: z.array(argv).default([]),
-  checks: z.array(z.strictObject({ name: z.string().min(1), argv })).min(1),
+  checks: z.array(z.strictObject({
+    name: z.string().min(1),
+    argv,
+    // Run on this machine instead of in the verification image, for example a remote
+    // runner such as `cocam blinc lint`. {changed} expands to the changed files, and
+    // {pr}, {head}, {branch} and {ticket} are substituted.
+    host: z.boolean().optional(),
+    extensions: z.array(z.string().regex(/^\.\w+$/)).optional(),
+    // Wait for a CI check-run on the head commit (for example a preview deploy) first.
+    waitForCheckRun: z.strictObject({ name: z.string().min(1), timeoutSeconds: z.int().min(30).max(3600).default(900) }).optional(),
+  })).min(1),
   browser: z
     .strictObject({
       paths: z.array(z.string()),
@@ -138,6 +157,19 @@ export const projectSchema = z.strictObject({
       start: z.array(argv),
       flows: z.array(argv),
       isolated: isolatedBrowser.optional(),
+      // Drive a deployed environment (for example a PR preview) with an agent instead of
+      // starting the app locally. Use `start: []` and `flows: []` with this.
+      external: z.strictObject({
+        url: z.string().regex(/^https:\/\/[^\s]+$/, 'use an https URL; {pr}, {branch}, {head} and {ticket} are substituted'),
+        ready: z.strictObject({
+          checkRun: z.string().min(1).optional(),
+          path: z.string().regex(/^\/[^\s]*$/).default('/'),
+          timeoutSeconds: z.int().min(30).max(3600).default(900),
+        }).default({ path: '/', timeoutSeconds: 900 }),
+        prepare: z.array(argv).default([]),
+        // Names of environment variables holding a throwaway test account.
+        login: z.strictObject({ email: envKey, password: envKey }).optional(),
+      }).optional(),
       screenshotPublisher: z.strictObject({
         argv: argv.refine(([executable]) => isAbsolute(executable), 'use an absolute publisher executable'),
         origin: z.string().refine((value) => {
@@ -148,6 +180,13 @@ export const projectSchema = z.strictObject({
     })
     .optional(),
   manualQA: z.boolean().optional(),
+  // 'template' writes ### Description, ### Reason/Reference and ### Testing headings.
+  prFormat: z.enum(['devloop', 'template']).optional(),
+  // Poll the PR until it merges; fix, reply to and resolve new review threads.
+  autoReviews: z.boolean().optional(),
+  review: guidance.optional(),
+  implementation: guidance.optional(),
+  reviewSignature: z.string().max(200).optional(),
   development: z.strictObject({
     port: z.int().min(1024).max(65535),
     readyPath: z.string().regex(/^\/(?!\/)[^?#]*$/).default('/'),

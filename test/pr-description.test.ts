@@ -148,3 +148,25 @@ test('a new draft revision replaces stale verification and preserves the reviewe
   assert.doesNotMatch(current, /Prior evidence|Tested revision|All required browser scenarios passed/);
   assert.doesNotMatch(current, new RegExp(head));
 });
+
+test('template format uses the repository PR headings and survives updates', () => {
+  const r = fixture(false);
+  r.p.prFormat = 'template';
+  const markdown = body(r);
+  assert.match(markdown, /### Description[\s\S]*### Reason\/Reference[\s\S]*Implements \[DEMO-22\][\s\S]*### Testing[\s\S]*#### Manual QA checklist[\s\S]*#### Verification/);
+  assert.equal(markdown.match(/### Testing/g)?.length, 1);
+  assert.doesNotMatch(markdown, /^## /m);
+  assert.match(updatePRBody(r, markdown), /### Reason\/Reference/);
+  assert.match(updatePRBody(r, '<!-- devloop-run:' + r.id + ' -->\nOld body'), /### Description/);
+});
+
+test('a project without a browser section never blocks on browser QA and lists scenarios for a human', async () => {
+  const r = fixture();
+  delete (r.p as { browser?: unknown }).browser;
+  const { browserQA, browserQAPassed } = await import('../src/browser-evidence.ts');
+  assert.equal(browserQA(r), undefined);
+  assert.equal(!!browserQAPassed(r), false);
+  const markdown = body(r);
+  assert.match(markdown, /Browser QA is not configured for this project/);
+  assert.match(markdown, /\[ \] Open the activity page Expected: Recent activity is listed/);
+});

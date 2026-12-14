@@ -58,6 +58,11 @@ export const review = z.strictObject({
   })).max(8).nullish(),
   browserScenarios: browserScenarios.optional(),
 });
+export const fileOp = z.strictObject({
+  op: z.enum(['delete', 'move']),
+  path: z.string().min(1).max(300),
+  to: z.string().max(300).nullable(),
+});
 export const implementation = z.strictObject({
   summary: z.string().min(1),
   commitMessage: z.string().trim().min(1).max(120).nullish(),
@@ -66,6 +71,7 @@ export const implementation = z.strictObject({
   limitations: z.array(z.string()),
   dependencies: z.array(z.union([dependency, z.string()])).optional(),
   browserScenarios: browserScenarios.optional(),
+  fileOps: z.array(fileOp).max(200).optional(),
 });
 export type Review = z.infer<typeof review>;
 export type Implementation = z.infer<typeof implementation>;

@@ -102,7 +102,9 @@ export function outstandingVerification(r: Run) {
   });
 }
 
+// A project without a browser section does not use browser QA, so nothing can block on it.
 export function browserQA(r: Run) {
+  if (r.p && !r.p.browser) return;
   const plan = r.review?.browserScenarios ?? [];
   if (!r.head || !(r.browserNeeded || plan.length)) return;
   const deferred = deferredBrowserScenarios(r);

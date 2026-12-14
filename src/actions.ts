@@ -12,6 +12,10 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { applyFileOps } from './file-ops.ts';
+import { runHostCheck } from './host-check.ts';
+import { runExternalBrowser } from './external-browser.ts';
+import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
 import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
@@ -45,6 +49,7 @@ function separateRemediation(r: Run) {
 export function browserApplies(r: Run, files: string[]) {
   const t = r.ticket!,
     cfg = r.p.browser;
+  if (!cfg) return false;
   return (
     !!r.summary?.browserScenarios?.length ||
     !!r.review?.browserScenarios?.length ||
@@ -124,7 +129,7 @@ async function agentPrompt(
       requests,
       browserInstructions,
       decisionContext(r, r.implementationDecisionCount ?? 0),
-      'Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      'You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
       r.feedback,
       evidence && 'Read ' + join(r.dir, 'ticket-context', 'browser-evidence.json') + ' for the full scenario report.',
     ]
@@ -143,8 +148,10 @@ async function agentPrompt(
     'Keep changes within this ticket. Identify missing functionality owned by a linked ticket as a dependency. List only unmet prerequisites that prevent required behavior or verification.',
   ];
   if (role === 'implementation') {
+    const notes = await guidance(r, s, 'implementation');
+    if (notes) context.push(notes);
     context.push(
-      'Implement this ticket. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      'Implement this ticket. You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
     if (r.p.browser?.flows.length)
       context.push(
@@ -171,8 +178,10 @@ async function agentPrompt(
           JSON.stringify(r.summary.dependencies),
       );
     context.push(
-      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write up to eight manualQA items with stable ids, brief navigation or setup, one specific action and an observable expected outcome. Cover useful visual checks and remaining user-facing gaps without repeating every automated test.',
+      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. Propose browser scenarios only for states reachable with the existing test data and a single signed-in account; a state that needs special data (an empty list, a different account or plan, a third-party connection) belongs in manualQA, not browserScenarios. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
     );
+    const guidance = await reviewGuidance(r, s);
+    if (guidance) context.push(guidance);
     if (previous) {
       context.push(
         'Verify the previous findings against the fix diff and check for regressions introduced by these fixes. Inspect other code or the original diff from ' +
@@ -239,7 +248,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     const browser =
       r.p.browser && browserApplies(r, changed) ? r.p.browser : undefined;
     const bins = [
-      ...independentChecks().map((c) => c.argv),
+      // Host checks run on this machine, so their executables need not exist in the image.
+      ...independentChecks().filter((c) => !c.host).map((c) => c.argv),
       ...(browser?.isolated?.prepare ?? []),
       ...(browser?.start ?? []),
       ...(browser?.flows ?? []),
@@ -404,6 +414,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           else r.session = id;
         },
       )).value);
+      await applyFileOps(r, r.summary.fileOps ?? [], s);
       delete r.feedbackImage;
       r.implementationDecisionCount = r.decisions?.length ?? 0;
     },
@@ -432,6 +443,18 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         );
         if (!enabled.has(c.name)) {
           result.push({ name: c.name, command: args, exit: null, status: 'skipped', output: 'Verification deferred.' });
+          continue;
+        }
+        if (c.host) {
+          try {
+            const hostResult = await runHostCheck(r, c, s, redactSecrets);
+            result.push(hostResult);
+            if (hostResult.exit) break;
+          } catch (error) {
+            if (!(error instanceof Infrastructure) || s.aborted) throw error;
+            result.push({ name: c.name, command: args, exit: null, status: 'blocked',
+              output: redactSecrets(error.message).slice(-1000) });
+          }
           continue;
         }
         try {
@@ -464,7 +487,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       const isolated = browser?.isolated;
       const browserEnvironments = isolated
         ? [isolated.env, ...isolated.services.map(({ env }) => env)]
-        : [r.p.checkEnv];
+        : [r.p.checkEnv, ...(browser?.external?.login ? [browser.external.login] : [])];
       const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
       const redact = (value: string) => {
         for (const ref of browserRefs) {
@@ -482,11 +505,11 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       r.browserEvidence = r.browserNeeded
         ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
         : undefined;
-      if (r.browserEvidence && !browser?.flows.length)
+      if (r.browserEvidence && !browser?.flows.length && !browser?.external)
         r.browserEvidence.issues.push('No browser flow is configured.');
       if (
         r.browserNeeded &&
-        browser?.flows.length &&
+        (browser?.flows.length || browser?.external) &&
         (independentPlan.length > 0 || plan.length === 0) &&
         result.every((c) => c.exit === null || c.exit === 0)
       ) {
@@ -498,7 +521,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         mkdirSync(screenshots, { mode: 0o700 });
         let qa;
         try {
-          qa = await browserContainer(r, [
+          qa = browser.external ? await runExternalBrowser(r, independentPlan, directory, redact, s) : await browserContainer(r, [
             'node',
             '/opt/devloop/src/browser-worker.ts',
             JSON.stringify({
