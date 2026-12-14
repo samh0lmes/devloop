@@ -247,7 +247,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     const browser =
       r.p.browser && browserApplies(r, changed) ? r.p.browser : undefined;
     const bins = [
-      ...independentChecks().map((c) => c.argv),
+      // Host checks run on this machine, so their executables need not exist in the image.
+      ...independentChecks().filter((c) => !c.host).map((c) => c.argv),
       ...(browser?.isolated?.prepare ?? []),
       ...(browser?.start ?? []),
       ...(browser?.flows ?? []),
