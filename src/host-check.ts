@@ -32,7 +32,9 @@ async function waitForCheckRun(r: Run, name: string, timeoutSeconds: number, sig
 
 export async function runHostCheck(r: Run, check: HostCheck, signal: AbortSignal, redact: (value: string) => string): Promise<HostResult> {
   const changed = (await git(['diff', '--name-only', '--diff-filter=d', r.base!, r.head!], signal, work(r)))
-    .split('\n').filter((file) => file && (!check.extensions || check.extensions.some((ext) => file.endsWith(ext))));
+    .split('\n').filter((file) => file && (!check.extensions || check.extensions.some((ext) => file.endsWith(ext))))
+    // A file name that starts with "-" would be read as an option by the command.
+    .map((file) => file.startsWith('-') ? './' + file : file);
   const template = (arg: string) => arg
     .replaceAll('{pr}', String(pullNumber(r) ?? '')).replaceAll('{head}', r.head!)
     .replaceAll('{branch}', r.branch).replaceAll('{ticket}', r.key).replaceAll('{base}', r.base!);
