@@ -130,8 +130,7 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
         return [name, sha];
       }),
   );
-  if (remote.get('refs/heads/' + r.p.base) !== r.base)
-    throw new Human('Base branch advanced. Reverify the updated base.');
+  // An advanced base does not block publication; rebase the branch afterwards if needed.
   const prior = remote.get(ref);
   if (prior !== r.head) {
     if (

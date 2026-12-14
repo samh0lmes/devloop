@@ -41,12 +41,13 @@ export async function git(
   signal?: AbortSignal,
   cwd?: string,
   env = hostEnv(),
+  ms?: number,
 ) {
   return success(
     await command(
       'git',
       ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
-      { env, cwd, signal },
+      { env, cwd, signal, ms },
     ),
     'git ' + (args.find((a) => !a.startsWith('-')) ?? 'operation'),
   );
@@ -92,6 +93,7 @@ export async function prepare(r: Run, s: AbortSignal, saveBase?: () => void) {
       s,
       undefined,
       ghEnv(r),
+      1_800_000,
     );
     r.base = await git(['--git-dir', bare(r), 'rev-parse', 'FETCH_HEAD'], s);
     saveBase?.();
