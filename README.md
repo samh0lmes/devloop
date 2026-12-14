@@ -4,12 +4,13 @@ Devloop runs a Linear ticket or a task description through implementation, indep
 
 ## Setup with an agent
 
-Copy this prompt into your coding agent from any directory. Replace the placeholder with the clone URL from this repository’s **Code** menu.
+Copy this prompt into your coding agent from any directory.
 
 ```text
-Help me install and configure Devloop. Its clone URL is <paste the clone URL>.
+Help me install and configure Devloop. Its clone URL is https://www.github.com/samh0lmes/devloop.
 
-Reuse my existing Devloop checkout if it matches the URL. Otherwise clone it
+Reuse my existing Devloop checkout (check ~/devloop first) if its origin
+matches the URL, and update it with git pull --ff-only. Otherwise clone it
 into ~/devloop or another unused directory. Read Local setup and Providers in
 README.md, including Linear tickets and Verify your setup. Use
 examples/config.example.json as the starting point.
@@ -64,7 +65,9 @@ If port 4317 is in use, run `devloop ui --port 4318` and open [http://127.0.0.1:
 Install Node 24.12+, Git, GitHub CLI, Docker, and at least one of Codex CLI or Claude Code. Reuse an authenticated CLI session or sign in with `gh auth login --hostname github.com` and either `codex login` or `claude auth login`. Use your organization’s approved sign-in and configuration for managed accounts.
 
 ```sh
-git clone 'YOUR_DEVLOOP_CLONE_URL' ~/devloop
+# Skip the clone if ~/devloop already exists with this origin; update it instead:
+#   git -C ~/devloop pull --ff-only
+git clone https://www.github.com/samh0lmes/devloop ~/devloop
 cd ~/devloop
 npm ci
 npm link
