@@ -12,6 +12,7 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
@@ -46,6 +47,7 @@ function separateRemediation(r: Run) {
 export function browserApplies(r: Run, files: string[]) {
   const t = r.ticket!,
     cfg = r.p.browser;
+  if (!cfg) return false;
   return (
     !!r.summary?.browserScenarios?.length ||
     !!r.review?.browserScenarios?.length ||
@@ -469,7 +471,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       const isolated = browser?.isolated;
       const browserEnvironments = isolated
         ? [isolated.env, ...isolated.services.map(({ env }) => env)]
-        : [r.p.checkEnv];
+        : [r.p.checkEnv, ...(browser?.external?.login ? [browser.external.login] : [])];
       const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
       const redact = (value: string) => {
         for (const ref of browserRefs) {
@@ -487,11 +489,11 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       r.browserEvidence = r.browserNeeded
         ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
         : undefined;
-      if (r.browserEvidence && !browser?.flows.length)
+      if (r.browserEvidence && !browser?.flows.length && !browser?.external)
         r.browserEvidence.issues.push('No browser flow is configured.');
       if (
         r.browserNeeded &&
-        browser?.flows.length &&
+        (browser?.flows.length || browser?.external) &&
         (independentPlan.length > 0 || plan.length === 0) &&
         result.every((c) => c.exit === null || c.exit === 0)
       ) {
@@ -503,7 +505,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         mkdirSync(screenshots, { mode: 0o700 });
         let qa;
         try {
-          qa = await browserContainer(r, [
+          qa = browser.external ? await runExternalBrowser(r, independentPlan, directory, redact, s) : await browserContainer(r, [
             'node',
             '/opt/devloop/src/browser-worker.ts',
             JSON.stringify({

@@ -147,6 +147,19 @@ export const projectSchema = z.strictObject({
       start: z.array(argv),
       flows: z.array(argv),
       isolated: isolatedBrowser.optional(),
+      // Drive a deployed environment (for example a PR preview) with an agent instead of
+      // starting the app locally. Use `start: []` and `flows: []` with this.
+      external: z.strictObject({
+        url: z.string().regex(/^https:\/\/[^\s]+$/, 'use an https URL; {pr}, {branch}, {head} and {ticket} are substituted'),
+        ready: z.strictObject({
+          checkRun: z.string().min(1).optional(),
+          path: z.string().regex(/^\/[^\s]*$/).default('/'),
+          timeoutSeconds: z.int().min(30).max(3600).default(900),
+        }).default({ path: '/', timeoutSeconds: 900 }),
+        prepare: z.array(argv).default([]),
+        // Names of environment variables holding a throwaway test account.
+        login: z.strictObject({ email: envKey, password: envKey }).optional(),
+      }).optional(),
       screenshotPublisher: z.strictObject({
         argv: argv.refine(([executable]) => isAbsolute(executable), 'use an absolute publisher executable'),
         origin: z.string().refine((value) => {

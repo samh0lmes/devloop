@@ -1,4 +1,5 @@
 import { startReviewWatch } from './review-watch.ts';
+import { applyUpdate, updateStatus } from './update.ts';
 import {
   createServer,
   type IncomingMessage,
@@ -338,6 +339,16 @@ export function dashboardServer(root: string) {
           url: healthy ? workspaceURL(run) : undefined,
           error: run.workspaceError,
         }, images: run.qaArtifacts?.head === run.head ? run.qaArtifacts?.images.map(({ file, label }) => ({ file, label })) : [] });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/update')
+        return json(res, 200, await updateStatus());
+      if (req.method === 'POST' && url.pathname === '/api/update') {
+        if (
+          req.headers.origin !== 'http://' + host ||
+          req.headers['x-devloop-control'] !== '1'
+        )
+          return json(res, 403, { error: 'Use the local dashboard to update' });
+        return json(res, 200, { message: await applyUpdate(Number(req.socket.localPort)) });
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (

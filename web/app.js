@@ -533,6 +533,7 @@ function budgets(limits) {
 }
 function newRun() {
   modal('New run');
+  updateBanner(body);
   const projects = state?.projects ?? [];
   if (!projects.length) {
     body.append(el('p', 'muted', 'Add a project to your DevLoop configuration to start a run.'));
@@ -715,6 +716,47 @@ function newRun() {
   ticket.focus();
 }
 $('#new').onclick = newRun;
+
+let updateInfo;
+function updateBanner(parent) {
+  if (!updateInfo?.available) return;
+  const box = el('div', 'update-card');
+  box.append(el('strong', '', 'Devloop update available'));
+  box.append(el('span', 'muted', ' Your local version is ' + updateInfo.behind + ' commit' +
+    (updateInfo.behind === 1 ? '' : 's') + ' behind. Updating before a new run is recommended.' +
+    (updateInfo.reason ? ' ' + updateInfo.reason : '')));
+  if (!updateInfo.reason) {
+    const go = button('Update now', async () => {
+      go.disabled = true;
+      try {
+        const result = await api('/api/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Devloop-Control': '1' },
+          body: '{}',
+        });
+        msg(result.message);
+        // The dashboard restarts itself; reload once it answers again.
+        const wait = setInterval(async () => {
+          try { await api('/api/identity'); clearInterval(wait); location.reload(); } catch { /* restarting */ }
+        }, 1500);
+      } catch (e) {
+        go.disabled = false;
+        msg(e.message, true);
+      }
+    }, 'primary');
+    box.append(go);
+  }
+  parent.append(box);
+}
+async function checkUpdate() {
+  try { updateInfo = await api('/api/update'); } catch { return; }
+  const target = $('#update');
+  target.replaceChildren();
+  updateBanner(target);
+  target.hidden = !updateInfo.available;
+}
+checkUpdate();
+setInterval(checkUpdate, 10 * 60_000);
 
 function settings() {
   modal('Settings');

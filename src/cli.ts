@@ -235,9 +235,12 @@ async function main() {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const path = join(root, 'config.json');
   if (cmd === 'init') {
-    const template = v.project
-      ? { ...example, projects: { [safeName.parse(v.project)]: example.projects.demo } }
-      : example;
+    // Browser QA is opt-in: a project with a browser section requires scenarios to pass.
+    const { browser: _browser, ...demo } = example.projects.demo;
+    const template = {
+      ...example,
+      projects: { [v.project ? safeName.parse(v.project) : 'demo']: demo },
+    };
     configSchema.parse(template);
     writeFileSync(path, JSON.stringify(template, null, 2) + '\n', {
       flag: 'wx',

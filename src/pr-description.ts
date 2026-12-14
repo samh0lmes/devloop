@@ -34,6 +34,9 @@ function checklist(r: Run) {
     if (scenario.status !== 'passed')
       items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
   }
+  if (!evidence && r.p && !r.p.browser)
+    for (const scenario of r.review?.browserScenarios ?? [])
+      items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
   for (const item of r.review?.manualQA ?? [])
     items.set(item.id, line(item.action, 340) + ' Expected: ' + line(item.expected, 220));
   if (!items.size) {
@@ -126,7 +129,9 @@ function sections(r: Run, earlyDraft: boolean) {
       ...(displayed.length ? [list(displayed)] : []),
     ].join('\n\n'));
   } else {
-    put('browser', 'Browser QA results', 'Browser QA did not apply to this change.');
+    put('browser', 'Browser QA results', !r.p || r.p.browser
+      ? 'Browser QA did not apply to this change.'
+      : 'Browser QA is not configured for this project. Proposed scenarios are in the manual QA checklist.');
   }
 
   const manual = checklist(r);

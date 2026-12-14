@@ -15,6 +15,11 @@ into ~/devloop or another unused directory. Read Local setup and Providers in
 README.md, including Linear tickets and Verify your setup. Use
 examples/config.example.json as the starting point.
 
+If the project repository contains .devloop/SETUP.md, read it and follow its
+project-specific setup (image, checks, browser QA, guidance files) in addition
+to this prompt. Do not copy another person's private config; use it only as a
+reference and substitute my own paths, GitHub account and environment variables.
+
 Check Node, Git, Docker, gh, and the coding agent I want to use. Reuse the
 existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
 codex login, or claude auth login in an interactive terminal. For Linear
@@ -49,6 +54,17 @@ Use devloop doctor --project <project> with my approval for an inference
 probe. To verify Linear, add --linear-ticket <a ticket I can read>.
 Doctor checks access and runner prerequisites. Report which app checks
 actually ran. Keep project-specific config, logs, and credentials private.
+
+Set up browser QA as part of setup for any project with a web UI; do not
+skip it or leave it for later. Add the project's browser section (paths, start
+command, loopback readyUrl, flows, and isolated services and prepare commands
+when the app needs a database, schema, seeds or built assets). Make sure the
+verification image has Chromium and the app's toolchain. Write a minimal flow
+script that loads the app and emits evidence for one synthetic scenario, and
+run it in the image to prove it works. If something cannot be completed, list
+it as Blocked with the next step and who owns it. Only if the project has no
+web UI, or I decline, leave the browser section out. A browser section that
+has no working flow blocks handoff for UI changes.
 
 Then ask whether I want any optional settings, one short question at a time,
 and apply only what I choose (see Optional settings in README.md): PR

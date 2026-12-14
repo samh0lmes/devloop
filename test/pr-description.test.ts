@@ -159,3 +159,14 @@ test('template format uses the repository PR headings and survives updates', () 
   assert.match(updatePRBody(r, markdown), /### Reason\/Reference/);
   assert.match(updatePRBody(r, '<!-- devloop-run:' + r.id + ' -->\nOld body'), /### Description/);
 });
+
+test('a project without a browser section never blocks on browser QA and lists scenarios for a human', async () => {
+  const r = fixture();
+  delete (r.p as { browser?: unknown }).browser;
+  const { browserQA, browserQAPassed } = await import('../src/browser-evidence.ts');
+  assert.equal(browserQA(r), undefined);
+  assert.equal(!!browserQAPassed(r), false);
+  const markdown = body(r);
+  assert.match(markdown, /Browser QA is not configured for this project/);
+  assert.match(markdown, /\[ \] Open the activity page Expected: Recent activity is listed/);
+});
