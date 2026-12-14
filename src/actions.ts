@@ -12,6 +12,7 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
 import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
@@ -171,8 +172,10 @@ async function agentPrompt(
           JSON.stringify(r.summary.dependencies),
       );
     context.push(
-      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write up to eight manualQA items with stable ids, brief navigation or setup, one specific action and an observable expected outcome. Cover useful visual checks and remaining user-facing gaps without repeating every automated test.',
+      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
     );
+    const guidance = await reviewGuidance(r, s);
+    if (guidance) context.push(guidance);
     if (previous) {
       context.push(
         'Verify the previous findings against the fix diff and check for regressions introduced by these fixes. Inspect other code or the original diff from ' +

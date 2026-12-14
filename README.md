@@ -398,3 +398,11 @@ For a prepared run, `devloop doctor TICKET` checks the verification worktree mou
 ## Tests
 
 Run `npm run check` and `npm test`. Set `DEVLOOP_TEST_CHROMIUM` to a Chromium executable to run browser and dashboard UI tests. The integration fixtures use fictional projects and simulate external services and model responses. A live provider smoke test requires an authenticated account and an available model.
+
+## Review comments
+
+Set `autoReviews: true` on a project (or use **Settings** in the dashboard) and the dashboard polls each published PR once a minute until it merges or closes. Polling only calls GitHub. When an open PR has a new unresolved review thread, Devloop resumes the implementation agent, commits and pushes a fix, replies on each thread and resolves it. Threads that need a decision get a reply and stay open. Review is never re-requested. Set `reviewSignature` to append a line to every reply. Run one pass manually with `devloop address-reviews TICKET --project NAME`.
+
+## Reviewer guidance
+
+The reviewer prompt includes `.devloop/review.md` from the target repository when it exists, then any paths in the project's `review.files`, then `review.instructions`. Files are read from the pinned base revision, not the branch under review, capped at 40 KB each and 120 KB total. The same text goes to Codex and Claude. Commit `.devloop/review.md` to share team-wide guidance, and keep personal additions in the private config.

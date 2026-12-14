@@ -28,6 +28,7 @@ import { recoverRepeatedDeferral } from './decisions.ts';
 import { Human, Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
 import { rebaseRun } from './rebase.ts';
+import { addressReviews } from './reviews.ts';
 import { sweep } from './container.ts';
 import { reconcile, threshold } from './usage.ts';
 import { execute } from './engine.ts';
@@ -51,10 +52,11 @@ devloop budget TICKET --limit NAME=VALUE
 devloop doctor --project NAME [--linear-ticket TICKET]
 devloop doctor TICKET [--project NAME]
 devloop run --project NAME --task "Describe the work" [--provider codex|claude]
-devloop run TICKET [--project NAME] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
+devloop run TICKET [--project NAME] [--base BRANCH] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
 devloop status [TICKET] [--project NAME]
 devloop usage|logs|resume|cancel TICKET [--project NAME]
 devloop rebase TICKET [--project NAME] [--patch FILE --patch-base SHA]
+devloop address-reviews TICKET [--project NAME]
 devloop delete TICKET --confirm [--project NAME]
 devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
 devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--extend-minutes N]
@@ -125,6 +127,7 @@ async function main() {
       'qa-model': { type: 'string' },
       'qa-effort': { type: 'string' },
       'scripted-qa': { type: 'boolean' },
+      base: { type: 'string' },
       confirm: { type: 'boolean' },
       stage: { type: 'string' },
       'extend-minutes': { type: 'string' },
@@ -181,6 +184,7 @@ async function main() {
       'resume',
       'retry',
       'rebase',
+      'address-reviews',
     ].includes(cmd)
   )
     throw Error(usage);
@@ -289,6 +293,8 @@ async function main() {
       ...(kind !== undefined && { provider: provider.parse(kind) }),
     }];
   })));
+  if (v.base !== undefined && (cmd !== 'run' || !/^[\w][\w./-]{0,199}$/.test(v.base) || v.base.includes('..')))
+    throw Error('--base takes a branch name and is only valid with run');
   if (cmd !== 'run' && (v['scripted-qa'] || Object.values(flags).some((m) => Object.keys(m).length)))
     throw Error('Model flags are for new runs');
   const [name, p] = selectProject(cfg, key, v.project);
@@ -438,7 +444,7 @@ async function main() {
       if (cmd === 'run') {
         if (!task && key.startsWith('TASK-')) throw Error('Use --task to start a local task.');
         const models = resolveModels(cfg, p, flags);
-        r = newRun(root, name, key, p, models, {
+        r = newRun(root, name, key, v.base ? { ...p, base: v.base } : p, models, {
           ...cfg.limits,
           ...p.limits,
           ...budgetOverrides,
@@ -463,6 +469,14 @@ async function main() {
           console.log('Rebased ' + key + ' onto ' + result.base + '. Resume for fresh review and QA.');
           console.log('Previous worktree retained at ' + result.original);
         } else console.log('The run already uses the current base.');
+        return;
+      }
+      if (cmd === 'address-reviews') {
+        if (db.cancelled(key)) throw Error('Run is cancelled');
+        const result = await addressReviews(r, db, AbortSignal.timeout(30 * 60000), p.reviewSignature);
+        console.log(result.state === 'OPEN'
+          ? 'Addressed ' + result.handled + ' review thread(s) on ' + key + (result.pushed ? ' and pushed ' + result.pushed.slice(0, 7) : '')
+          : 'Pull request is ' + result.state.toLowerCase());
         return;
       }
       if (cmd === 'approve') {

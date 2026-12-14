@@ -55,7 +55,15 @@ function commandLabel(argv: string[]) {
 
 function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
-  const put = (key: string, title: string, content: string) => entries.set(key, '## ' + title + '\n\n' + content);
+  const template = r.p?.prFormat === 'template';
+  let testing = false;
+  const put = (key: string, title: string, content: string) => {
+    if (!template) return entries.set(key, '## ' + title + '\n\n' + content);
+    const level = key === 'summary' ? '### Description' : key === 'reason' ? '### Reason/Reference' : '#### ' + title;
+    const lead = key === 'summary' || key === 'reason' || testing ? '' : '### Testing\n\n';
+    if (lead) testing = true;
+    return entries.set(key, lead + level + '\n\n' + content);
+  };
   const ticket = link(r.ticket?.url);
   const proposed = earlyDraft ? undefined : r.review?.prSummary;
   const summary = proposed?.length ? proposed : [r.ticket?.title ?? r.summary?.summary ?? r.key];
@@ -63,6 +71,12 @@ function sections(r: Run, earlyDraft: boolean) {
     ticket ? '[' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' : line(r.ticket?.title ?? r.key),
     list(summary.slice(0, 4).map((item) => line(item))),
   ].join('\n\n'));
+
+  if (template)
+    put('reason', 'Reason/Reference', ticket
+      ? 'Implements [' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' +
+        (r.ticket?.title ? ': ' + line(r.ticket.title) : '.')
+      : line(r.ticket?.title ?? r.key));
 
   if (earlyDraft) {
     put('verification', 'Verification',
@@ -206,7 +220,7 @@ export function updatePRBody(r: Run, existing: string, earlyDraft = false) {
     }).join('');
     if (key === 'manual' && !earlyDraft) {
       const checklist = updateChecklist(previous, next ?? '');
-      return prefix + (next || checklist !== '## Manual QA checklist' ? section(key, checklist) : '');
+      return prefix + (next || /^- \[[ xX]\] /m.test(checklist) ? section(key, checklist) : '');
     }
     if (key === 'manual') return prefix + block;
     return prefix + (hash(previous) === checksum ? next ? section(key, next) : '' : block);

@@ -148,6 +148,18 @@ export const projectSchema = z.strictObject({
     })
     .optional(),
   manualQA: z.boolean().optional(),
+  // 'template' writes ### Description, ### Reason/Reference and ### Testing headings.
+  prFormat: z.enum(['devloop', 'template']).optional(),
+  // Poll the PR until it merges; fix, reply to and resolve new review threads.
+  autoReviews: z.boolean().optional(),
+  review: z.strictObject({
+    instructions: z.string().max(20000).optional(),
+    files: z.array(z.string().min(1).max(300).refine(
+      (path) => !path.startsWith('/') && !path.split('/').includes('..'),
+      'use a repository-relative path',
+    )).max(20).optional(),
+  }).optional(),
+  reviewSignature: z.string().max(200).optional(),
   development: z.strictObject({
     port: z.int().min(1024).max(65535),
     readyPath: z.string().regex(/^\/(?!\/)[^?#]*$/).default('/'),

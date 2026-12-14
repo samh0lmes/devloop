@@ -1,3 +1,4 @@
+import { startReviewWatch } from './review-watch.ts';
 import {
   createServer,
   type IncomingMessage,
@@ -6,7 +7,7 @@ import {
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -50,6 +51,7 @@ const control = z.strictObject({
   reviewEffort: effort.optional(),
   models: modelOverrides.optional(),
   scriptedQA: z.boolean().optional(),
+  base: z.string().regex(/^[\w][\w./-]{0,199}$/).refine((v) => !v.includes('..')).optional(),
   confirmed: z.boolean().optional(),
   response: z.string().trim().min(1).max(16000).optional(),
   image: z.string().max(2_666_668).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
@@ -177,7 +179,7 @@ function readStore<T>(root: string, project: string, fn: (db: Store) => T): T {
     db.db.close();
   }
 }
-async function readBody(req: IncomingMessage) {
+async function readRaw(req: IncomingMessage) {
   const parts: Buffer[] = [];
   let bytes = 0;
   for await (const part of req) {
@@ -185,7 +187,10 @@ async function readBody(req: IncomingMessage) {
     if (bytes > 2_800_000) throw Error('Request too large');
     parts.push(part);
   }
-  return control.parse(JSON.parse(Buffer.concat(parts).toString()));
+  return JSON.parse(Buffer.concat(parts).toString());
+}
+async function readBody(req: IncomingMessage) {
+  return control.parse(await readRaw(req));
 }
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -234,6 +239,8 @@ export function dashboardServer(root: string) {
           customRemediation: !!(p.models?.remediation || cfg.models.remediation),
           providers: installed(),
           limits: { ...cfg.limits, ...p.limits },
+          autoReviews: !!p.autoReviews,
+          limitOverrides: Object.keys(p.limits ?? {}),
         }));
         const runs = projects
           .flatMap((p) =>
@@ -247,6 +254,7 @@ export function dashboardServer(root: string) {
         return json(res, 200, {
           projects,
           taskRuns: true,
+          defaultLimits: cfg.limits,
           aliases: Object.keys(cfg.aliases),
           efforts: effort.options,
           runs,
@@ -331,6 +339,30 @@ export function dashboardServer(root: string) {
           error: run.workspaceError,
         }, images: run.qaArtifacts?.head === run.head ? run.qaArtifacts?.images.map(({ file, label }) => ({ file, label })) : [] });
       }
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
+        if (
+          req.headers.origin !== 'http://' + host ||
+          req.headers['x-devloop-control'] !== '1' ||
+          req.headers['content-type'] !== 'application/json'
+        )
+          return json(res, 403, { error: 'Use the local dashboard to change settings' });
+        const input = z.strictObject({
+          limits: z.record(z.string(), z.int()).optional(),
+          projects: z.record(z.string(), z.strictObject({ autoReviews: z.boolean() })).optional(),
+        }).parse(await readRaw(req));
+        const file = join(root, 'config.json');
+        const raw = JSON.parse(readFileSync(file, 'utf8'));
+        if (input.limits) raw.limits = { ...raw.limits, ...input.limits };
+        for (const [name, change] of Object.entries(input.projects ?? {})) {
+          if (!raw.projects?.[name]) throw Error('Unknown project ' + name);
+          raw.projects[name].autoReviews = change.autoReviews;
+        }
+        configSchema.parse(raw);
+        const temporary = file + '.tmp-' + process.pid;
+        writeFileSync(temporary, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+        renameSync(temporary, file);
+        return json(res, 200, { message: 'Settings saved. They apply to new runs.' });
+      }
       if (req.method !== 'POST' || url.pathname !== '/api/control')
         return json(res, 404, { error: 'Unknown route' });
       if (
@@ -359,6 +391,7 @@ export function dashboardServer(root: string) {
             if (value) args.push('--' + prefix + key, value);
         }
         if (b.scriptedQA) args.push('--scripted-qa');
+        if (b.base) args.push('--base', b.base);
       } else {
         const r = readStore(root, name, (db) => db.load(b.ticket!));
         if (!r || b.version !== controlVersion(r))
@@ -439,6 +472,7 @@ export async function startDashboard(root: string, port: number) {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);
     });
+    startReviewWatch(root);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
     const data = await fetch(url + '/api/identity', {

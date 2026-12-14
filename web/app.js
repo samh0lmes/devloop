@@ -471,6 +471,7 @@ async function refresh() {
     state = next;
     $('#error').hidden = true;
     $('#new').disabled = !next.projects.length;
+    $('#settings').disabled = !next.projects.length;
     const att = next.runs.filter(needsInput),
       running = next.runs.filter(active),
       past = next.runs.filter((r) => !needsInput(r) && !active(r));
@@ -562,6 +563,10 @@ function newRun() {
   const top = el('div', 'grid');
   top.append(field('Project', project));
   if (taskRuns) top.append(field('Input', source));
+  const base = el('input');
+  base.placeholder = 'Project default';
+  base.autocomplete = 'off';
+  top.append(field('Starting branch (optional)', base));
   form.append(top, ticketField, taskField);
   const runInput = () => source.value === 'Task description'
     ? { task: task.value.trim() } : { ticket: ticket.value.trim().toUpperCase() };
@@ -673,6 +678,7 @@ function newRun() {
         args.push('--' + prefix + key, value);
     }
     if (scriptedQA) args.push('--scripted-qa');
+    if (base.value.trim()) args.push('--base', base.value.trim());
     for (const [key, value] of Object.entries(limits)) args.push('--limit', key + '=' + value);
     try {
       const command = args.map((arg) => /^[\w./:=-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
@@ -698,7 +704,7 @@ function newRun() {
         reviewEffort: review.effort,
         limits: values.limits,
       };
-      await control({ project: project.value, ...input }, 'run', { ...overrides, ...input }, true);
+      await control({ project: project.value, ...input }, 'run', { ...overrides, ...input, ...(base.value.trim() && { base: base.value.trim() }) }, true);
     } catch (err) {
       msg(err.message, true);
     } finally {
@@ -709,6 +715,58 @@ function newRun() {
   ticket.focus();
 }
 $('#new').onclick = newRun;
+
+function settings() {
+  modal('Settings');
+  const defaults = state?.defaultLimits ?? {};
+  const budget = budgets(defaults);
+  budget.section.open = true;
+  budget.section.querySelector('summary').textContent = 'Default budgets for future runs';
+  const form = el('form');
+  form.append(budget.section);
+  const boxes = {};
+  const reviews = el('div', 'grid');
+  for (const p of state?.projects ?? []) {
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = !!p.autoReviews;
+    boxes[p.name] = box;
+    reviews.append(field(p.name + ': auto-fix and resolve PR review comments', box));
+  }
+  form.append(el('h3', '', 'PR review comments'));
+  form.append(el('p', 'muted', 'Polls GitHub every minute until the PR merges or closes. New unresolved threads are fixed, replied to, resolved and pushed. Review is never re-requested. Agent usage is only spent when a new thread appears.'));
+  form.append(reviews);
+  const overrides = (state?.projects ?? []).filter((p) => p.limitOverrides?.length);
+  if (overrides.length)
+    form.append(el('p', 'muted', 'Project-level budget overrides take precedence: ' +
+      overrides.map((p) => p.name + ' (' + p.limitOverrides.join(', ') + ')').join('; ') + '.'));
+  const save = el('button', 'primary', 'Save settings');
+  save.type = 'submit';
+  form.append(el('div', 'actions').appendChild(save).parentNode);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      const limits = budget.values();
+      const projects = Object.fromEntries(Object.entries(boxes)
+        .filter(([name, box]) => box.checked !== !!state.projects.find((p) => p.name === name)?.autoReviews)
+        .map(([name, box]) => [name, { autoReviews: box.checked }]));
+      const result = await api('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Devloop-Control': '1' },
+        body: JSON.stringify({ limits, projects }),
+      });
+      await refresh();
+      msg(result.message);
+    } catch (err) {
+      msg(err.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  };
+  body.append(form);
+}
+$('#settings').onclick = settings;
 function table(rows) {
   const wrap = el('div', 'usage'),
     t = el('table');
