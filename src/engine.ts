@@ -94,6 +94,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           (r.summary?.humanInput && isDeferredQuestion(r, r.summary.humanInput))) {
           r.stage = 'implement';
           r.implementationAttempt = undefined;
+          db.save(r, 'completed_stage', { previous: 'implement', head: r.head });
           throw new OrchestrationError('The agent repeated a deferred dependency and produced no new revision. Inspect the saved decision and worktree before retrying.');
         }
         r.stage = 'implement';
