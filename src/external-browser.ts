@@ -95,7 +95,7 @@ export async function runExternalBrowser(
   try {
     const mcp = join(scratch, 'mcp.json');
     writeFileSync(mcp, JSON.stringify({ mcpServers: { playwright: { command: 'npx', args: [
-      '-y', '@playwright/mcp@latest', '--browser', 'chrome', '--headless', '--isolated',
+      '-y', '@playwright/mcp@0.0.87', '--browser', 'chrome', '--headless', '--isolated',
       '--output-dir', screenshots, '--allowed-origins', origin] } } }), { mode: 0o600 });
     const schema = JSON.stringify(z.toJSONSchema(verdict, { target: 'draft-7' }));
     for (const scenario of scenarios) {
