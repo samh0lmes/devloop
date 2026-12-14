@@ -190,7 +190,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
    if(!isReview){
      const val=fs.readFileSync(cwd+'/value','utf8');if(!prior && val!=='0')throw Error('Started from existing work instead of main');
      fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
-     result={summary:'Updated value',decisions:[],limitations:[],humanInput:null,dependencies:[],browserScenarios:${JSON.stringify(browserScenarios)}};
+     result={summary:'Updated value',decisions:[],limitations:[],humanInput:null,dependencies:[],fileOps:[],browserScenarios:${JSON.stringify(browserScenarios)}};
    }else{
      const pr=JSON.parse(fs.readFileSync(root+'/pr','utf8'));
      const published=cp.execFileSync('git',['--git-dir='+remote,'rev-parse','refs/heads/'+pr.branch],{encoding:'utf8'}).trim();

@@ -12,6 +12,7 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { applyFileOps } from './file-ops.ts';
 import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
@@ -128,7 +129,7 @@ async function agentPrompt(
       requests,
       browserInstructions,
       decisionContext(r, r.implementationDecisionCount ?? 0),
-      'Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      'You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
       r.feedback,
       evidence && 'Read ' + join(r.dir, 'ticket-context', 'browser-evidence.json') + ' for the full scenario report.',
     ]
@@ -150,7 +151,7 @@ async function agentPrompt(
     const notes = await guidance(r, s, 'implementation');
     if (notes) context.push(notes);
     context.push(
-      'Implement this ticket. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      'Implement this ticket. You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
     if (r.p.browser?.flows.length)
       context.push(
@@ -413,6 +414,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           else r.session = id;
         },
       )).value);
+      await applyFileOps(r, r.summary.fileOps ?? [], s);
       delete r.feedbackImage;
       r.implementationDecisionCount = r.decisions?.length ?? 0;
     },
