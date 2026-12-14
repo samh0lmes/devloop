@@ -47,6 +47,15 @@ export type AgentStage = (typeof stageNames)[number];
 export function agentProvider(m: Model) {
   return m.provider ?? 'codex';
 }
+// Repository-relative paths come from the base revision. Absolute and ~/ paths are read
+// from disk by Devloop, so they can hold private notes the agents cannot read themselves.
+const guidance = z.strictObject({
+  instructions: z.string().max(20000).optional(),
+  files: z.array(z.string().min(1).max(300).refine(
+    (path) => !path.split('/').includes('..'),
+    'paths cannot contain ..',
+  )).max(20).optional(),
+});
 const limits = z.strictObject({
   reviews: z.int().min(1).max(20),
   infraRetries: z.int().min(0).max(10),
@@ -152,13 +161,8 @@ export const projectSchema = z.strictObject({
   prFormat: z.enum(['devloop', 'template']).optional(),
   // Poll the PR until it merges; fix, reply to and resolve new review threads.
   autoReviews: z.boolean().optional(),
-  review: z.strictObject({
-    instructions: z.string().max(20000).optional(),
-    files: z.array(z.string().min(1).max(300).refine(
-      (path) => !path.startsWith('/') && !path.split('/').includes('..'),
-      'use a repository-relative path',
-    )).max(20).optional(),
-  }).optional(),
+  review: guidance.optional(),
+  implementation: guidance.optional(),
   reviewSignature: z.string().max(200).optional(),
   development: z.strictObject({
     port: z.int().min(1024).max(65535),

@@ -12,7 +12,7 @@ import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
-import { reviewGuidance } from './review-guidance.ts';
+import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
 import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
@@ -144,6 +144,8 @@ async function agentPrompt(
     'Keep changes within this ticket. Identify missing functionality owned by a linked ticket as a dependency. List only unmet prerequisites that prevent required behavior or verification.',
   ];
   if (role === 'implementation') {
+    const notes = await guidance(r, s, 'implementation');
+    if (notes) context.push(notes);
     context.push(
       'Implement this ticket. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
