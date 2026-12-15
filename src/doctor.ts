@@ -1,12 +1,12 @@
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { z } from 'zod';
 import type { Run } from './state.ts';
 import { command, success } from './proc.ts';
 import { checkRepo, hostEnv } from './git.ts';
 import { gh, identity } from './github.ts';
-import { agentProvider } from './config.ts';
+import { agentProvider, liveLoginDefaults, loginCredential, missingLoginMessage } from './config.ts';
 import { agentStatus, codexMcp, runAgent, type Provider } from './agent.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 
@@ -86,8 +86,13 @@ export async function doctor(r: Run, key?: string): Promise<Row[]> {
         const external = r.p.browser!.external!;
         const problems: string[] = [];
         if ((r.models.qa ?? r.models.implementation).provider !== 'claude') problems.push('the Claude provider is required');
-        for (const name of external.login ? [external.login.email, external.login.password] : [])
-          if (!process.env[name]) problems.push(name + ' is not set in this shell');
+        for (const field of external.login ? (['email', 'password'] as const) : [])
+          if (!loginCredential(external.login!, field, r.project)) problems.push(missingLoginMessage(external.login!, field, r.project));
+        if (liveLoginDefaults(r.project)?.password) {
+          const file = join(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'), 'config.json');
+          if (((statSync(file, { throwIfNoEntry: false })?.mode ?? 0) & 0o077) !== 0)
+            problems.push(file + ' holds a login password and must be owner-only (chmod 600)');
+        }
         const chrome = process.platform === 'darwin'
           ? (await command('test', ['-d', '/Applications/Google Chrome.app'], { env: hostEnv(), signal })).code === 0
           : (await command('sh', ['-c', 'command -v google-chrome || command -v chromium'], { env: hostEnv(), signal })).code === 0;

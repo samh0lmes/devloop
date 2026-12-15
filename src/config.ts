@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 export const safeName = z.string().regex(/^[a-z][a-z0-9_-]{0,60}$/);
 const envKey = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
@@ -160,15 +162,29 @@ export const projectSchema = z.strictObject({
       // Drive a deployed environment (for example a PR preview) with an agent instead of
       // starting the app locally. Use `start: []` and `flows: []` with this.
       external: z.strictObject({
-        url: z.string().regex(/^https:\/\/[^\s]+$/, 'use an https URL; {pr}, {branch}, {head} and {ticket} are substituted'),
+        url: z.string().regex(/^(?:https:\/\/|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$))[^\s]*$/, 'use an https URL (http only for localhost); {pr}, {branch}, {head} and {ticket} are substituted'),
         ready: z.strictObject({
           checkRun: z.string().min(1).optional(),
           path: z.string().regex(/^\/[^\s]*$/).default('/'),
           timeoutSeconds: z.int().min(30).max(3600).default(900),
         }).default({ path: '/', timeoutSeconds: 900 }),
         prepare: z.array(argv).default([]),
-        // Names of environment variables holding a throwaway test account.
-        login: z.strictObject({ email: envKey, password: envKey }).optional(),
+        // Names of environment variables holding a throwaway test account. Devloop signs in
+        // itself with `form` and gives the agent only the resulting browser session, never the password.
+        login: z.strictObject({
+          email: envKey,
+          password: envKey,
+          form: z.strictObject({
+            path: z.string().regex(/^\/[^\s]*$/),
+            emailSelector: z.string().min(1),
+            passwordSelector: z.string().min(1),
+            submitSelector: z.string().min(1),
+            // Sign-in succeeded once the path no longer matches this expression.
+            signInPath: z.string().min(1).default('sign_in'),
+          }),
+          // Used when the named variable is unset, for shared lower-environment test accounts.
+          defaults: z.strictObject({ email: z.string().min(1).optional(), password: z.string().min(1).optional() }).optional(),
+        }).optional(),
       }).optional(),
       screenshotPublisher: z.strictObject({
         argv: argv.refine(([executable]) => isAbsolute(executable), 'use an absolute publisher executable'),
@@ -344,3 +360,34 @@ export const example = {
     },
   },
 };
+
+type Login = { email: string; password: string; defaults?: { email?: string; password?: string } };
+
+/** Default login values come from the current private config, never from a run's saved project snapshot. */
+export function liveLoginDefaults(project: string): { email?: string; password?: string } | undefined {
+  try {
+    const file = join(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'), 'config.json');
+    return JSON.parse(readFileSync(file, 'utf8')).projects?.[project]?.browser?.external?.login?.defaults;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Runs started before `login.form` existed have no form in their saved snapshot, so fall back to the current config. */
+export function liveLoginForm(project: string) {
+  try {
+    const file = join(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'), 'config.json');
+    const form = JSON.parse(readFileSync(file, 'utf8')).projects?.[project]?.browser?.external?.login?.form;
+    return form ? { signInPath: 'sign_in', ...form } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loginCredential(login: Login, field: 'email' | 'password', project: string) {
+  return process.env[login[field]] || liveLoginDefaults(project)?.[field];
+}
+
+export function missingLoginMessage(login: Login, field: 'email' | 'password', project: string) {
+  return 'No ' + field + ' for the browser test account. Set ' + login[field] + ' in the shell that starts Devloop, or set browser.external.login.defaults.' + field + ' on project ' + project + ' in config.json.';
+}

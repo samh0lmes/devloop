@@ -46,3 +46,17 @@ test('a host check with no matching changed files is skipped, and a failing one 
   assert.equal(failed.exit, 3);
   assert.match(failed.output, /lint broke/);
 });
+
+test('a changed file whose name starts with a dash is never passed as an option', async () => {
+  const r = repo();
+  const dir = work(r);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir }).toString().trim();
+  writeFileSync(join(dir, '--env=prod.rb'), 'z');
+  git('add', '.'); git('commit', '-qm', 'dash');
+  r.head = git('rev-parse', 'HEAD');
+  const result = await runHostCheck(r, { ...base, extensions: ['.rb'],
+    argv: ['node', '-e', 'console.log(JSON.stringify(process.argv.slice(1)))', '{changed}'] }, AbortSignal.timeout(20000), (v) => v);
+  const argv: string[] = JSON.parse(result.output.trim().split('\n')[0]);
+  assert.ok(argv.includes('./--env=prod.rb'));
+  assert.ok(argv.every((arg) => !arg.startsWith('-')));
+});

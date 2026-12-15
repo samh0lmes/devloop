@@ -8,6 +8,8 @@ import {
   readFileSync,
   rmSync,
   realpathSync,
+  readdirSync,
+  lstatSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -19,7 +21,17 @@ import { recordResponse } from '../src/human.ts';
 import { actions } from '../src/actions.ts';
 import { execute } from '../src/engine.ts';
 import { Store, newRun } from '../src/state.ts';
-async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', manualQA = false) {
+import { chromeInstalled, form, loginServer } from './login-server.ts';
+import { agentBrowserTools } from '../src/external-browser.ts';
+const SENTINEL = 'SENTINEL-pw-9d41e07b';
+const SESSION = 'SESSION-cookie-4b7d90e1';
+async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 'external', manualQA = false) {
+  let site: Awaited<ReturnType<typeof loginServer>> | undefined;
+  if (browserCase === 'external') {
+    if (!chromeInstalled) return t.skip('Google Chrome is not installed');
+    site = await loginServer({ email: 'qa@example.test', password: SENTINEL }, SESSION);
+    t.after(() => site!.close());
+  }
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'devloop-pilot-')));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const primary = join(dir, 'primary'),
@@ -81,6 +93,13 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
       if (${browserCase === 'missing'}) process.exit(0);
       console.log('DEVLOOP_QA ' + JSON.stringify({ id: scenario.id, status, observed: 'Fixture value ' + value }));
     `]],
+  };
+  if (browserCase === 'external') p.browser = {
+    labels: [], paths: [], start: [], flows: [],
+    external: {
+      url: site!.origin, ready: { checkRun: '', path: '/up', timeoutSeconds: 60 }, prepare: [],
+      login: { email: 'LEAK_EMAIL', password: 'LEAK_PASSWORD', form, defaults: { email: 'qa@example.test', password: SENTINEL } },
+    },
   };
   g(['remote', 'add', 'origin', 'https://github.com/fixture/main.git']);
   const file = (name: string, source: string) =>
@@ -157,6 +176,14 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
    process.exit(cp.spawnSync(ex,actual,{cwd,stdio:'inherit'}).status??1);
  `,
   );
+  file('claude', header + `
+ const prompt=fs.readFileSync(0,'utf8');
+ const mcpPath=args[args.indexOf('--mcp-config')+1],mcp=fs.readFileSync(mcpPath,'utf8');
+ const state=JSON.parse(mcp).mcpServers.playwright.args,stateFile=state[state.indexOf('--storage-state')+1];
+ const stateText=fs.existsSync(stateFile)?fs.readFileSync(stateFile,'utf8'):'';
+ fs.appendFileSync(root+'/claude-calls',JSON.stringify({args,env:process.env,prompt,mcp,stateFile,stateMode:fs.existsSync(stateFile)?(fs.statSync(stateFile).mode&0o777).toString(8):null,signedIn:stateText.includes(${JSON.stringify(SESSION)})})+'\\n');
+ console.log(JSON.stringify({structured_output:{status:'passed',observed:'Signed in and read the value'}}));
+ `);
   file('codex', header + `
  const cwd=process.cwd();
  if (args.includes('--version')) { console.log('codex fixture'); process.exit(); }
@@ -217,7 +244,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
     else process.env.CODEX_HOME = previousCodex;
     delete process.env.FIXTURE_GITHUB;
   });
-  const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, {}), {
+  const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, browserCase === 'external' ? { qa: { provider: 'claude' } } : {}), {
       ...cfg.limits,
       reviews: manualQA ? 6 : cfg.limits.reviews,
       infraRetries: 4,
@@ -237,6 +264,11 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
       description: 'The agent environment lacks native tools.',
       checks: ['check:Native runner check'], blocksProgress: false,
     }];
+  }
+  if (browserCase === 'external') {
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ projects: { demo: { browser: { external: { login: { defaults: { email: 'qa@example.test', password: SENTINEL } } } } } } }));
+    process.env.DEVLOOP_HOME = dir;
+    t.after(() => { delete process.env.DEVLOOP_HOME; });
   }
   const sig = new AbortController().signal;
   await execute(r, actions(r, db, sig), db, sig);
@@ -305,6 +337,37 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing', m
   assert.equal(r.ci?.head, r.head);
   assert.equal(r.ci?.conclusion, 'success');
   assert.equal(r.browserEvidence?.head, r.head);
+  if (browserCase === 'external') {
+    assert.equal(r.browserEvidence?.scenarios[0].observed, 'Signed in and read the value');
+    const calls = readFileSync(join(dir, 'claude-calls'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(calls.length >= 1);
+    for (const call of calls) {
+      // The agent gets a browser that is already signed in, and neither the password nor the session value.
+      for (const secret of [SENTINEL, SESSION]) assert.ok(!JSON.stringify(call).includes(secret), 'secret reached the agent process');
+      assert.equal(call.signedIn, true);
+      assert.equal(call.stateMode, '600');
+      assert.match(call.prompt, /already signed in/);
+      assert.deepEqual(call.args[call.args.indexOf('--allowedTools') + 1].split(','), agentBrowserTools);
+      assert.ok(!call.args.join(' ').match(/evaluate|network|console|run_code|file_upload/));
+      assert.equal(existsSync(call.stateFile), false, 'session file left behind');
+    }
+    const leaks: string[] = [];
+    const scan = (path: string) => {
+      for (const name of readdirSync(path)) {
+        if (['primary', 'remote.git', 'bin', 'claude-calls', 'codex', 'config.json'].includes(name) || name.startsWith('state.sqlite')) continue;
+        const full = join(path, name);
+        if (lstatSync(full).isDirectory()) scan(full);
+        else if ([SENTINEL, SESSION].some((secret) => readFileSync(full).includes(secret))) leaks.push(full);
+      }
+    };
+    scan(dir);
+    assert.deepEqual(leaks, [], 'sentinel found in files');
+    const events = db.db.prepare('SELECT payload FROM events').all().map((row) => String(row.payload));
+    assert.equal(events.filter((payload) => [SENTINEL, SESSION].some((secret) => payload.includes(secret))).length, 0, 'secret found in events');
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM runs WHERE data LIKE ?').get('%' + SENTINEL + '%')?.n, 0, 'sentinel found in run snapshot');
+    assert.ok(![SENTINEL, SESSION].some((secret) => JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body.includes(secret)));
+    return;
+  }
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
   const final = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
   assert.match(final.body, /All required browser scenarios passed/);
@@ -387,5 +450,7 @@ test('pilot routes a failed browser scenario from a zero-exit flow through a fix
 test('pilot holds a draft when a zero-exit flow supplies no scenario observation',
   (t) => pilot(t, 'missing'));
 
+test('external browser QA never persists the login password in files, events or the PR description',
+  (t) => pilot(t, 'external'));
 test('manual QA feedback resumes the same agent, branch and draft before approval',
   (t) => pilot(t, 'fail', true));

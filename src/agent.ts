@@ -84,15 +84,21 @@ export async function agentStatus(provider: Provider, cwd: string, signal: Abort
   return { installed: true, authenticated: auth.code === 0 && mode.loggedIn === true, enterprise, detail };
 }
 
-function claudeArgs(r: AgentRequest, schema: string) {
+export function claudeArgs(r: AgentRequest, schema: string) {
   const tools = r.role === 'implementation' ? 'Read,Glob,Grep,Edit,Write'
     : r.role === 'review' || r.role === 'qa' ? 'Read,Glob,Grep' : '';
   const authPaths = [
     join(homedir(), '.codex'), join(homedir(), '.claude'), join(homedir(), '.claude.json'),
     join(homedir(), '.ssh'), join(homedir(), '.aws'), join(homedir(), '.config'),
+    join(homedir(), '.netrc'), join(homedir(), '.npmrc'), join(homedir(), '.gnupg'),
     process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR, process.env.GOOGLE_APPLICATION_CREDENTIALS,
   ].filter((p): p is string => !!p);
-  const deny = authPaths.flatMap((p) => ['Read(/' + p + ')', 'Read(/' + p + '/**)']);
+  // Run worktrees live under the Devloop home, so only its config and state databases are denied.
+  const homes = [join(homedir(), '.devloop'), process.env.DEVLOOP_HOME].filter((p): p is string => !!p);
+  const deny = [
+    ...authPaths.flatMap((p) => ['Read(/' + p + ')', 'Read(/' + p + '/**)']),
+    ...homes.flatMap((h) => ['Read(/' + h + '/config.json*)', 'Read(/' + h + '/**/state.sqlite*)', 'Read(/' + h + '/**/runner.lock*)']),
+  ];
   const allowed = [
     ...tools.split(',').filter(Boolean).map((tool) =>
       tool === 'Edit' || tool === 'Write' ? tool + '(/' + r.cwd + '/**)' : tool),

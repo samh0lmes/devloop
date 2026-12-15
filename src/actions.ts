@@ -4,7 +4,7 @@ import { decisionContext } from './human.ts';
 import { deferredChecks, verificationMode } from './decisions.ts';
 import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
 import { review, implementation, qaAssessment, resultContract, Human, Infrastructure } from './contract.ts';
-import { agentProvider, type Model } from './config.ts';
+import { agentProvider, liveLoginDefaults, type Model } from './config.ts';
 import { Store, type Run, type Check } from './state.ts';
 import { browserContainer, container, sweep, prepareNetwork } from './container.ts';
 import { withLease } from './leases.ts';
@@ -178,7 +178,7 @@ async function agentPrompt(
           JSON.stringify(r.summary.dependencies),
       );
     context.push(
-      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. Propose browser scenarios only for states reachable with the existing test data and a single signed-in account; a state that needs special data (an empty list, a different account or plan, a third-party connection) belongs in manualQA, not browserScenarios. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
+      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. Propose browser scenarios only for states reachable with the existing test data and a single signed-in account; a state that needs special data or setup (an empty list, a different account or plan, a feature flag that is off by default, a third-party connection) belongs in manualQA, not browserScenarios. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
     );
     const guidance = await reviewGuidance(r, s);
     if (guidance) context.push(guidance);
@@ -484,18 +484,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         ).split('\n'),
       );
       const browser = r.p.browser;
-      const isolated = browser?.isolated;
-      const browserEnvironments = isolated
-        ? [isolated.env, ...isolated.services.map(({ env }) => env)]
-        : [r.p.checkEnv, ...(browser?.external?.login ? [browser.external.login] : [])];
-      const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
-      const redact = (value: string) => {
-        for (const ref of browserRefs) {
-          const secret = process.env[ref];
-          if (secret) value = value.replaceAll(secret, '[redacted]');
-        }
-        return redactSecrets(value);
-      };
+      const redact = browserRedactor(r.p, r.project);
       const artifactsRoot = join(r.dir, 'artifacts');
       mkdirSync(artifactsRoot, { recursive: true, mode: 0o700 });
       const directory = mkdtempSync(join(artifactsRoot, 'qa-'));
@@ -609,5 +598,23 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     draft: () => publishDraft(r, s),
     publish: () => publish(r, s),
     recover: () => sweep(r),
+  };
+}
+
+export function browserRedactor(p: Run['p'], project: string) {
+  const browser = p.browser;
+  const isolated = browser?.isolated;
+  const browserEnvironments = isolated
+    ? [isolated.env, ...isolated.services.map(({ env }) => env)]
+    : [p.checkEnv, ...(browser?.external?.login ? [{ email: browser.external.login.email, password: browser.external.login.password }] : [])];
+  const browserRefs = new Set(browserEnvironments.flatMap((env) => Object.values(env ?? {})));
+  const fallback = liveLoginDefaults(project)?.password;
+  return (value: string) => {
+    for (const ref of browserRefs) {
+      const secret = process.env[ref];
+      if (secret) value = value.replaceAll(secret, '[redacted]');
+    }
+    if (fallback) value = value.replaceAll(fallback, '[redacted]');
+    return redactSecrets(value);
   };
 }
