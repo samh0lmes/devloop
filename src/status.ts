@@ -66,6 +66,10 @@ export function show(r: Run, db: Store) {
     verificationArtifacts: r.qaArtifacts?.head === r.head ? r.qaArtifacts?.directory : undefined,
     checks: r.checks?.map(({ name, exit, status }) => ({ name, exit, status })),
     browserQA: evidence && { ...evidence, passed: browserQAPassed(r) },
+    browserRerun: r.browserRerun,
+    browserRerunError: r.browserRerunError,
+    canRerunBrowserQA: !!(r.review?.browserScenarios?.length && r.p.browser?.isolated &&
+      r.p.browser.flows.length && !r.p.browser.external && !['running', 'cancelled'].includes(r.status)),
     qaAssessment: r.qaAssessment?.head === r.head ? r.qaAssessment : undefined,
     failureKind: r.failureKind,
     pr: r.pr,

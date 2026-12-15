@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   mkdtempSync, mkdirSync, realpathSync,
@@ -109,6 +110,29 @@ async function fixture() {
     },
   };
 }
+test('dashboard serves a verified screenshot from a browser rerun', async () => {
+  const f = await fixture();
+  try {
+    const directory = join(f.r.dir, 'artifacts', 'browser-rerun-example', 'artifacts', 'qa-example');
+    const file = 'dashboard.png';
+    const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+bIm8AAAAASUVORK5CYII=', 'base64');
+    mkdirSync(join(directory, 'screenshots'), { recursive: true });
+    writeFileSync(join(directory, 'screenshots', file), pixels);
+    f.r.qaArtifacts = {
+      directory, head: f.r.head!, issues: [],
+      images: [{ file, scenario: 'dashboard', label: 'Dashboard', digest: createHash('sha256').update(pixels).digest('hex') }],
+    };
+    f.db.save(f.r, 'browser_qa_rerun');
+    const result = await fetch(f.url + '/api/workspace-image?project=demo&ticket=DEMO-1712&file=' + file);
+    assert.equal(result.status, 200);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), pixels);
+    writeFileSync(join(directory, 'screenshots', file), 'changed');
+    assert.equal((await fetch(f.url + '/api/workspace-image?project=demo&ticket=DEMO-1712&file=' + file)).status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
 test('dashboard reads saved state without mutation; controls use project-specific CLI and stale-decision guards', async () => {
   const f = await fixture();
   try {
@@ -443,12 +467,14 @@ test('dashboard summarizes saved review findings against the current revision', 
     assert.equal(cleanup.resumeAdvice.title, 'Check verification before adding a review round');
 
     r.status = 'blocked';
-    r.stage = 'handoff';
-    r.reason = 'Browser QA is unverified for this revision. Handoff withheld.';
-    f.db.save(r, 'blocked');
-    const blocked = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
-    assert.equal(blocked.resumeAdvice.title, 'Fix browser QA before retrying');
-    assert.match(blocked.resumeAdvice.detail, /Keep the current budget/);
+    r.reason = 'Browser QA is unverified for this revision.';
+    for (const stage of ['checks', 'handoff'] as const) {
+      r.stage = stage;
+      f.db.save(r, 'blocked');
+      const blocked = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+      assert.equal(blocked.resumeAdvice.title, 'Fix browser QA before retrying');
+      assert.match(blocked.resumeAdvice.detail, /Keep the current budget/);
+    }
   } finally {
     await f.close();
   }

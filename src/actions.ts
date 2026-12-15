@@ -236,9 +236,10 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
   function verification<T>(fn: () => Promise<T>) {
     return verifyExclusively(leases, r, s, fn);
   }
-  async function commands(items: string[][]) {
+  async function commands(items: string[][], browserOnly = false) {
     for (const argv of items)
-      success(await container(r, 'command', argv, s), argv[0]);
+      success(await container(r, 'command', argv, s,
+        browserOnly ? { env: r.p.browser?.isolated?.env ?? {} } : undefined), argv[0]);
   }
   function independentChecks() {
     const deferred = new Set(deferredChecks(r).filter((entry) =>
@@ -431,8 +432,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await identity(r, s);
       await prepare(r, s, () => db.save(r, 'pinned_base', { base: r.base }));
     },
-    setup: () => verification(async () => {
-      await commands(r.p.setup);
+    setup: ({ browserOnly = false } = {}) => verification(async () => {
+      await commands(r.p.setup, browserOnly);
       await clean(r, s);
     }),
     teardown: () => verification(async () => {
@@ -478,17 +479,19 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
       return result;
     }),
-    checks: (prior?: Check[]) => verification(async () => {
-      r.phase = 'tests';
-      db.save(r, 'verification_phase', { phase: r.phase });
+    checks: (prior?: Check[], { browserOnly = false } = {}) => verification(async () => {
+      if (!browserOnly) {
+        r.phase = 'tests';
+        db.save(r, 'verification_phase', { phase: r.phase });
+      }
       await clean(r, s);
-      const result = await runChecks(r.p.checks, prior);
-      await clean(r, s);
+      const result = browserOnly ? [] : await runChecks(r.p.checks, prior);
+      if (!browserOnly) await clean(r, s);
       const plan = r.review?.browserScenarios ?? [];
       const deferred = deferredBrowserScenarios(r);
       const provider = providerBrowserScenarios(r);
       const independentPlan = plan.filter(({ id }) => !deferred.has(id));
-      r.browserNeeded = browserApplies(
+      r.browserNeeded = browserOnly || browserApplies(
         r,
         (
           await git(['diff', '--name-only', r.base!, r.head!], s, work(r))
@@ -505,8 +508,11 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       r.browserEvidence = r.browserNeeded
         ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
         : undefined;
-      if (r.browserEvidence && !browser?.flows.length && !browser?.external)
-        r.browserEvidence.issues.push('No browser flow is configured.');
+      if (r.browserEvidence && !browser?.flows.length && !browser?.external) {
+        const reason = 'No browser flow is configured.';
+        r.browserEvidence.issues.push(reason);
+        result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: reason });
+      }
       if (
         r.browserNeeded &&
         (browser?.flows.length || browser?.external) &&
@@ -516,8 +522,10 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         const flows = browser.flows.map((cmd) =>
           cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
         );
-        r.phase = 'browser';
-        db.save(r, 'verification_phase', { phase: r.phase });
+        if (!browserOnly) {
+          r.phase = 'browser';
+          db.save(r, 'verification_phase', { phase: r.phase });
+        }
         mkdirSync(screenshots, { mode: 0o700 });
         let qa;
         try {
@@ -555,14 +563,13 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           const failures = r.browserEvidence.scenarios.filter(
             ({ status }) => status === 'failed',
           );
-          // A nonzero browser command is actionable and its partial passes cannot verify the head.
+          // Partial passes from an interrupted worker are evidence for diagnosis, not approval.
           if (qa.code)
-            r.browserEvidence.issues.push('The browser worker exited ' + qa.code + '.');
+            r.browserEvidence.issues.push(qa.code === 124
+              ? 'The browser worker timed out.' : 'The browser worker exited ' + qa.code + '.');
           const diagnostic = redact((qa.out + '\n' + qa.err).slice(-10000));
-          if (qa.code || failures.length) {
-            const output = failures.length
-              ? (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000)
-              : diagnostic;
+          if (failures.length) {
+            const output = (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000);
             result.push({ name: 'Browser QA', exit: qa.code || 1, output });
           } else if (
             r.browserEvidence.issues.length === 0 &&
@@ -570,7 +577,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
             r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
           ) {
             result.push({ name: deferred.size ? 'Independent browser QA' : 'Browser QA', exit: 0, output: diagnostic });
-            if (r.qaAgent) {
+            if (r.qaAgent && !browserOnly) {
               threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
               if (r.qaThread?.head !== r.head) delete r.qaThread;
               const turn = r.qaThread?.turn ?? r.turns + 1;
@@ -591,11 +598,13 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
                 output: [...assessment.findings, ...assessment.notes].map(redact).join('\n'),
               });
             }
+          } else {
+            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: diagnostic });
           }
         }
       }
       const recorded = new Set(result.map(({ name }) => name));
-      for (const c of r.p.checks) {
+      for (const c of browserOnly ? [] : r.p.checks) {
         if (!recorded.has(c.name)) result.push({ name: c.name, exit: null, status: 'skipped',
           command: c.argv, output: 'An earlier check failed.' });
       }

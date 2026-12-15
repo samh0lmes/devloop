@@ -414,9 +414,22 @@ devloop usage DEMO-123 --project demo
 devloop pause DEMO-123 --project demo
 devloop respond DEMO-123 "Use the seeded fixture." --resume --project demo
 devloop retry DEMO-123 --stage checks --project demo
+devloop browser-qa DEMO-123 --project demo
 devloop cancel DEMO-123 --project demo
 devloop delete DEMO-123 --confirm --project demo
 ```
+
+If required browser QA is blocked or the worker times out, the run stays at
+`checks` with its existing code review. Fix the browser environment and retry
+that stage to run fresh verification on the same revision before GitHub Actions.
+Use `browser-qa` for a standalone rerun of the saved scenario plan with the
+project’s isolated browser flow. It tests the current PR commit, or the saved
+commit when the run has no PR. Use `--revision FULL-SHA` to check a specific
+local commit. The result is revision-specific and appears in run details.
+Projects can set `browser.isolated.setupCache` with `directories` for ignored
+dependency directories and `inputs` for dependency manifests and lockfiles.
+Reruns reuse completed setup when those inputs, the image, and setup commands
+match. Otherwise DevLoop prepares the checkout from scratch.
 
 Pausing releases the worker slot while preserving state. Cancellation is terminal and stops the worker’s own execution. Cancel an abandoned run that still appears active before deleting it. Deletion removes the run, its event history and usage ledger, and cleans generated session and context files where safe. Worktrees, Git repositories, local and remote branches, and PRs are retained. The CLI prints the retained path.
 

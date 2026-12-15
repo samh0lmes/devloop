@@ -1053,9 +1053,27 @@ async function details(input) {
       for (const item of d.deferredVerification)
         textLine(body, 'Blocked', item.description + (item.checks.length ? ' · ' + item.checks.join(', ') : ''));
     }
+    if (d.browserRerun || d.browserRerunError || d.canRerunBrowserQA) {
+      body.append(el('h3', '', 'Browser QA rerun'));
+      if (d.browserRerunError) textLine(body, '', d.browserRerunError);
+      if (d.browserRerun) {
+        const qa = d.browserRerun;
+        textLine(body, qa.source === 'pull-request' ? 'PR commit' : 'Local commit', qa.evidence.head);
+        textLine(body, '', qa.passed ? 'All required scenarios passed.' : 'Required scenarios remain unverified.');
+        textLine(body, 'Artifacts', qa.artifacts);
+        for (const issue of qa.evidence.issues) textLine(body, '', issue);
+        for (const scenario of qa.evidence.scenarios)
+          textLine(body, scenario.id, scenario.status + (scenario.observed ? ' · ' + scenario.observed : ''));
+      }
+      if (d.canRerunBrowserQA)
+        body.append(button('Run Browser QA', async () => {
+          if (await control(r, 'browser-qa')) msg('Browser QA started. Refresh details for the result.');
+        }));
+    }
     if (d.browserQA) {
       const qa = d.browserQA;
-      body.append(el('h3', '', 'Browser QA'));
+      body.append(el('h3', '', d.browserRerun ? 'Browser QA at the saved run commit' : 'Browser QA'));
+      if (d.browserRerun) textLine(body, 'Saved run commit', qa.head);
       textLine(body, '', qa.passed ? 'All required scenarios passed.' : 'Required scenarios remain unverified.');
       for (const issue of qa.issues) textLine(body, '', issue);
       for (const scenario of qa.scenarios) {

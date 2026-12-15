@@ -86,6 +86,12 @@ async function lookup(r: Run, s: AbortSignal): Promise<Pull | undefined> {
     throw new Human('Existing PR differs from this run: ' + pr.url);
   return pr;
 }
+
+export async function pullHead(r: Run, s: AbortSignal) {
+  const pr = await lookup(r, s);
+  if (!pr) throw new Human('Could not find the run’s open pull request.');
+  return pr.headRefOid;
+}
 async function refreshDescription(r: Run, pr: Pull, s: AbortSignal, earlyDraft = false) {
   await saveDescription(r, pr, updatePRBody(r, pr.body, earlyDraft), s);
 }

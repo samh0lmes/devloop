@@ -65,7 +65,7 @@ function fixture(t: any, key = 'DEMO-1') {
     async precheck() {
       return [] as { name: string; exit: number | null; output: string }[];
     },
-    async checks() {
+    async checks(): Promise<NonNullable<typeof r.checks>> {
       calls.push('checks');
       return [{ name: 'test', exit: 0, output: 'ok' }];
     },
@@ -117,6 +117,40 @@ test('a browser failure at the review limit refreshes the published draft with c
   assert.equal(r.approval, undefined);
   assert.equal(r.reviewedHead, r.head);
   assert.ok(calls.includes('refresh:paused:1'));
+});
+
+test('blocked browser verification retries on the reviewed revision before publishing or starting CI', async (t) => {
+  const { r, db, a, run, calls } = fixture(t);
+  const checks: NonNullable<typeof r.checks> = [{ name: 'test', exit: 0, output: 'ok' }];
+  a.checks = async () => {
+    calls.push('checks');
+    return [...checks, { name: 'Browser QA', exit: null, status: 'blocked', output: 'Browser fixture unavailable' }];
+  };
+  a.ci = async () => {
+    calls.push('ci');
+    return undefined;
+  };
+  await run();
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.stage, 'checks');
+  assert.equal(r.approval, r.head);
+  assert.equal(r.verified, undefined);
+  assert.match(r.reason, /Browser QA is unverified/);
+  assert.ok(!calls.includes('ci') && !calls.includes('publish'));
+  assert.ok(db.stageResult(r, 'checks'));
+
+  r.status = 'ready';
+  db.save(r, 'manual_retry', { previous: 'checks' });
+  assert.equal(db.stageResult(r, 'checks'), undefined);
+  a.checks = async () => {
+    calls.push('checks');
+    return [...checks, { name: 'Browser QA', exit: 0, output: 'Scenario passed' }];
+  };
+  await run();
+  assert.equal(r.status, 'done');
+  assert.equal(r.verified, r.head);
+  assert.deepEqual(calls.filter((call) => ['checks', 'review', 'publish', 'ci'].includes(call)),
+    ['review', 'checks', 'checks', 'publish', 'ci']);
 });
 
 test('global, project and CLI models compose independently; unsupported effort or alias fails', () => {

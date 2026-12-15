@@ -245,10 +245,12 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           results: r.checks,
         });
       }
-      if (!r.checks.some(({ exit }) => exit !== null))
-        throw new Human('No verification commands completed');
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
       if (failed.length) return fix(r, JSON.stringify(failed), 'check');
+      if (r.checks.some(({ name, status }) => name === 'Browser QA' && status === 'blocked'))
+        throw new Infrastructure('Browser QA is unverified for this revision. Retry verification after resolving the browser blocker.');
+      if (!r.checks.some(({ exit }) => exit !== null))
+        throw new Human('No verification commands completed');
       r.verified = r.head;
       return 'publish';
     }

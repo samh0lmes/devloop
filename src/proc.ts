@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process';
 import { Infrastructure } from './contract.ts';
 export type Result = { code: number; out: string; err: string };
+export class CommandTimeout extends Infrastructure {
+  out = '';
+  err = '';
+}
+
 export async function command(
   bin: string,
   args: string[],
@@ -40,7 +45,7 @@ export async function command(
     const abort = () => kill(Error('Interrupted'));
     opts.signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(
-      () => kill(Error(bin + ' timed out')),
+      () => kill(new CommandTimeout(bin + ' timed out')),
       opts.ms ?? 60000,
     );
     function buffer(s: string) {
@@ -80,6 +85,10 @@ export async function command(
       opts.signal?.removeEventListener('abort', abort);
       if (!fault && pending && opts.onLine) {
         try { opts.onLine(pending); } catch (e) { fault = e as Error; }
+      }
+      if (fault instanceof CommandTimeout) {
+        fault.out = out;
+        fault.err = err;
       }
       if (fault) reject(fault);
       else resolve({ code: code ?? 128, out, err });

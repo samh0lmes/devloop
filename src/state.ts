@@ -148,6 +148,8 @@ export interface Run {
     conclusion?: string;
   };
   browserEvidence?: BrowserEvidence;
+  browserRerun?: { at: string; source: 'pull-request' | 'local'; passed: boolean; evidence: BrowserEvidence; artifacts?: string };
+  browserRerunError?: string;
   qaArtifacts?: QAArtifacts;
   reviewerRequested?: string;
   assignedTo?: string;
@@ -425,7 +427,7 @@ export class Store {
               json_extract(payload,'$.event')='completed_stage'
               OR (?=0 AND json_extract(payload,'$.event')='human_response')
               OR (json_extract(payload,'$.event')='manual_retry'
-                AND json_extract(payload,'$.previous')<>stage)
+                AND (stage='checks' OR json_extract(payload,'$.previous')<>stage))
             )
         ), 0)
       ORDER BY n DESC LIMIT 1`
