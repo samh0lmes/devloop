@@ -29,7 +29,7 @@ export async function rebaseRun(r: Run, db: Store, signal: AbortSignal, patch?: 
   if (!['paused', 'blocked', 'ready'].includes(r.status) || r.pendingInput || db.cancelled(r.key))
     throw new Human('Rebase requires a stopped run without a pending decision.');
   if (!r.base || !r.head || r.pr || r.publishedHead ||
-    !['setup', 'implement', 'snapshot', 'draft', 'review', 'checks', 'publish'].includes(r.stage))
+    !['setup', 'implement', 'snapshot', 'draft', 'precheck', 'review', 'checks', 'publish'].includes(r.stage))
     throw new Human('Rebase requires a prepared run that has not published a branch or PR.');
   await guard(r, signal);
   const original = work(r);
@@ -76,12 +76,12 @@ export async function rebaseRun(r: Run, db: Store, signal: AbortSignal, patch?: 
       ...r, checkout, branch, base, head, stage: 'setup', status: 'paused',
       reason: 'Rebased onto ' + r.p.base + '; resume for fresh review and QA.',
       reviewAfterSetup: true, inflight: false,
-      priorReviewRounds: (r.priorReviewRounds ?? 0) + db.completedReviews(r).length,
+      priorReviewRounds: (r.priorReviewRounds ?? 0) + db.reviewRounds(r),
       dependencies: r.dependencies?.filter(({ scope }) => scope !== 'implementation'),
     };
     for (const field of ['approval', 'verified', 'review', 'checks', 'browserEvidence', 'browserNeeded', 'qaAssessment',
       'qaThread', 'reviewThread', 'session', 'remediationSession', 'implementationAttempt', 'implementationDecisionCount',
-      'remediating', 'feedback', 'failureKind', 'limitStop'] as const) delete rebased[field];
+      'remediating', 'feedback', 'failureKind', 'limitStop', 'findings', 'findingsRound', 'precheck', 'fixKind', 'checkFixes', 'unverified', 'verificationRetries', 'verificationRetry'] as const) delete rebased[field];
     await clean(rebased, signal);
     if (!db.save(rebased, 'rebased', { originalBase, originalHead, original, base, head, dependencies: r.dependencies }))
       throw new Human('The run was cancelled while rebasing.');

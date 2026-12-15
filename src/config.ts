@@ -57,6 +57,9 @@ const guidance = z.strictObject({
     (path) => !path.split('/').includes('..'),
     'paths cannot contain ..',
   )).max(20).optional(),
+  // File names (for example AGENTS.md) read from the base revision in every directory that
+  // contains a changed file, so a change gets the rules of the code it touches and no others.
+  scoped: z.array(z.string().regex(/^[\w.-]+$/).max(100)).max(10).optional(),
 });
 const limits = z.strictObject({
   reviews: z.int().min(1).max(20),
@@ -68,6 +71,10 @@ const limits = z.strictObject({
   outputTokens: z.int().positive(),
   responsesPerAttempt: z.int().positive(),
   commandSeconds: z.int().positive().max(7200),
+  // Consecutive automatic fixes for failing deterministic checks before asking the developer.
+  checkFixes: z.int().min(1).max(10),
+  // Remediation attempts on one blocking finding before asking the developer.
+  findingAttempts: z.int().min(1).max(5),
 });
 export const provisionalLimits = {
   uncachedPlusOutput: 5_000_000,
@@ -79,6 +86,8 @@ export const provisionalLimits = {
   infraRetries: 2,
   agentTurns: 25,
   commandSeconds: 900,
+  checkFixes: 3,
+  findingAttempts: 2,
 };
 export function runLimits(flags: string[] = []) {
   const result: Record<string, number> = {};
@@ -147,6 +156,8 @@ export const projectSchema = z.strictObject({
     // runner such as `cocam blinc lint`. {changed} expands to the changed files, and
     // {pr}, {head}, {branch} and {ticket} are substituted.
     host: z.boolean().optional(),
+    // Set false for a check that should only run after review (for example a slow suite).
+    beforeReview: z.boolean().optional(),
     extensions: z.array(z.string().regex(/^\.\w+$/)).optional(),
     // Wait for a CI check-run on the head commit (for example a preview deploy) first.
     waitForCheckRun: z.strictObject({ name: z.string().min(1), timeoutSeconds: z.int().min(30).max(3600).default(900) }).optional(),

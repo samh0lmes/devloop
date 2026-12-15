@@ -33,6 +33,7 @@ import { sweep } from './container.ts';
 import { reconcile, threshold } from './usage.ts';
 import { execute } from './engine.ts';
 import { doctor } from './doctor.ts';
+import { runMetrics } from './metrics.ts';
 import { actions, checkImplementationRunner } from './actions.ts';
 import { browserQAPassed } from './browser-evidence.ts';
 import { executionSlot, tryLease } from './leases.ts';
@@ -54,7 +55,7 @@ devloop doctor TICKET [--project NAME]
 devloop run --project NAME --task "Describe the work" [--provider codex|claude]
 devloop run TICKET [--project NAME] [--base BRANCH] [--model ALIAS] [--effort LEVEL] [--review-model ALIAS] [--review-effort LEVEL]
 devloop status [TICKET] [--project NAME]
-devloop usage|logs|resume|cancel TICKET [--project NAME]
+devloop usage|metrics|logs|resume|cancel TICKET [--project NAME]
 devloop rebase TICKET [--project NAME] [--patch FILE --patch-base SHA]
 devloop address-reviews TICKET [--project NAME]
 devloop delete TICKET --confirm [--project NAME]
@@ -178,6 +179,7 @@ async function main() {
       'run',
       'status',
       'usage',
+      'metrics',
       'logs',
       'cancel',
       'delete',
@@ -320,6 +322,12 @@ async function main() {
       } finally {
         release();
       }
+      return;
+    }
+    if (cmd === 'metrics') {
+      const r = db.load(key);
+      if (!r) throw Error('Run not found');
+      console.log(privateJSON(runMetrics(db, r), 2));
       return;
     }
     if (cmd === 'usage') {

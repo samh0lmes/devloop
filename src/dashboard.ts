@@ -1,4 +1,5 @@
 import { startReviewWatch } from './review-watch.ts';
+import { trackingSummary } from './findings.ts';
 import { applyUpdate, updateStatus } from './update.ts';
 import {
   createServer,
@@ -150,6 +151,10 @@ function summary(r: Run, db: Store) {
       summary: review.summary,
       counts: review.counts,
     },
+    tracking: r.findings && {
+      counts: trackingSummary(r.findings),
+      unresolved: r.findings.filter(({ status, kind }) => status === 'open' || (status === 'deferred' && kind !== 'dependency')),
+    },
     turns: r.turns,
     models: r.models,
     remediating: r.remediating,
@@ -161,6 +166,7 @@ function summary(r: Run, db: Store) {
         'implement',
         'snapshot',
         'draft',
+        'precheck',
         'review',
         'checks',
         'teardown',

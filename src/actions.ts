@@ -13,6 +13,7 @@ import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
 import { identity, publish, publishDraft, checkCI, handoff, existingTicketPR, refreshRunPR } from './github.ts';
 import { applyFileOps } from './file-ops.ts';
+import { trackedForPrompt } from './findings.ts';
 import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
@@ -95,6 +96,10 @@ function ticketContext(r: Run) {
   });
   return { ...ticket, links };
 }
+async function changedFiles(r: Run, s: AbortSignal) {
+  if (!r.base || !r.head || r.head === r.base) return [];
+  return (await git(['diff', '--name-only', r.base, r.head], s, work(r))).split('\n').filter(Boolean);
+}
 async function agentPrompt(
   r: Run,
   db: Store,
@@ -148,7 +153,7 @@ async function agentPrompt(
     'Keep changes within this ticket. Identify missing functionality owned by a linked ticket as a dependency. List only unmet prerequisites that prevent required behavior or verification.',
   ];
   if (role === 'implementation') {
-    const notes = await guidance(r, s, 'implementation');
+    const notes = await guidance(r, s, 'implementation', await changedFiles(r, s));
     if (notes) context.push(notes);
     context.push(
       'Implement this ticket. You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
@@ -180,29 +185,31 @@ async function agentPrompt(
     context.push(
       'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. Propose browser scenarios only for states reachable with the existing test data and a single signed-in account; a state that needs special data or setup (an empty list, a different account or plan, a feature flag that is off by default, a third-party connection) belongs in manualQA, not browserScenarios. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
     );
-    const guidance = await reviewGuidance(r, s);
-    if (guidance) context.push(guidance);
+    const applicable = await reviewGuidance(r, s, await changedFiles(r, s));
+    if (applicable) context.push(applicable);
+    context.push(
+      'Devloop already ran the configured lint, format and test checks on this revision before asking for review. Do not report what those checks would find. Give every finding a category (correctness, security, requirement, test, convention, style). A convention finding must name the guidance file and quote the rule it applies in rule; without one, mark it optional. Report each issue once. Do not set id on a new issue.',
+    );
     if (previous) {
+      const tracked = (r.findings ?? []).filter((f) => f.status === 'open' || f.status === 'deferred');
       context.push(
-        'Verify the previous findings against the fix diff and check for regressions introduced by these fixes. Inspect other code or the original diff from ' +
-          r.base +
-          ' when a specific correctness question requires it.',
-        JSON.stringify(previous.result.findings),
+        'This is a verification round, not a second full review. Do not re-review unchanged code. Verify each tracked finding below yourself against the fix diff; the implementer\'s summary is a claim, not evidence. Put a blocker you confirmed fixed in resolved with the evidence you saw, or dismiss one that was wrong with your reasoning. Every open blocker must get a disposition: still unresolved in findings (repeat its id), or resolved or dismissed with evidence. Silence is not a disposition. In findings, report only: a tracked blocker that is still unresolved (repeat its id), a regression the fix introduced, and a substantive new issue anywhere you now find. Do not repeat deferred optional findings. If new evidence makes one a blocker, return it with its id, kind blocking, and newEvidence; being seen again is not evidence. Inspect other code, or the original diff from ' +
+          r.base + ', when a specific correctness question requires it.',
+        trackedForPrompt(tracked),
       );
-      if (
-        r.feedback &&
-        r.feedback !==
-          JSON.stringify(
-            previous.result.findings.filter((f) => f.kind === 'blocking'),
-          )
-      )
+      const omitted = tracked.filter(({ id }) => r.unverified?.includes(id) && r.verificationRetry);
+      if (omitted.length)
+        context.push('Your previous verdict gave no disposition for these open blockers: ' + omitted.map(({ id }) => id).join(', ') +
+          '. Verify only them against the current diff. For each, either report it in findings with its id as still unresolved, or put it in resolved with the evidence, or dismiss it with your reasoning. Do not review anything else.');
+      if (r.fixKind && r.fixKind !== 'review' && r.feedback)
         context.push('Reason for these edits: ' + r.feedback);
     } else {
       context.push(
-        'Review the entire change for correctness, acceptance criteria, regressions, authorization, data integrity, architecture, complexity and test coverage.',
+        'Review the entire change for correctness, acceptance criteria, regressions, authorization and data handling, cross-module behavior and existing callers, repository conventions, architecture, complexity and meaningful test coverage.',
       );
     }
-    const from = previous?.head ?? r.base!;
+    // A focused retry re-reads the same fix diff the omitted verdict covered.
+    const from = (r.verificationRetry ? db.completedReviews(r).findLast(({ head }) => head !== r.head)?.head : previous?.head) ?? r.base!;
     context.push(
       'Diff ' + from + '..' + r.head,
       await git(
@@ -281,6 +288,53 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       throw new Infrastructure(
         'Verification runner unavailable: ' + v.err.trim().slice(-1000),
       );
+  }
+  // Runs the given configured checks in order and stops at the first failure. A reused result
+  // stands in for a check that already passed on this exact revision.
+  async function runChecks(list: Run['p']['checks'], reuse?: Check[]) {
+    const result: Check[] = [];
+    const enabled = new Set(independentChecks().map(({ name }) => name));
+    for (const c of list) {
+      const args = c.argv.map((arg) =>
+        arg.replaceAll('{base}', r.base!).replaceAll('{head}', r.head!),
+      );
+      if (!enabled.has(c.name)) {
+        result.push({ name: c.name, command: args, exit: null, status: 'skipped', output: 'Verification deferred.' });
+        continue;
+      }
+      const prior = reuse?.find(({ name, exit }) => name === c.name && exit === 0);
+      if (prior) {
+        result.push(prior);
+        continue;
+      }
+      if (c.host) {
+        try {
+          const hostResult = await runHostCheck(r, c, s, redactSecrets);
+          result.push(hostResult);
+          if (hostResult.exit) break;
+        } catch (error) {
+          if (!(error instanceof Infrastructure) || s.aborted) throw error;
+          result.push({ name: c.name, command: args, exit: null, status: 'blocked',
+            output: redactSecrets(error.message).slice(-1000) });
+        }
+        continue;
+      }
+      try {
+        const v = await container(r, 'command', args, s);
+        let output = (v.out + '\n' + v.err).slice(-10000);
+        for (const ref of Object.values(r.p.checkEnv)) {
+          const secret = process.env[ref];
+          if (secret) output = output.replaceAll(secret, '[redacted]');
+        }
+        result.push({ name: c.name, command: args, exit: v.code, output: redactSecrets(output) });
+        if (v.code) break;
+      } catch (error) {
+        if (!(error instanceof Infrastructure) || s.aborted) throw error;
+        result.push({ name: c.name, command: args, exit: null, status: 'blocked',
+          output: redactSecrets(error.message).slice(-1000) });
+      }
+    }
+    return result;
   }
   function nativeSession(home: string, id: string | undefined) {
     return id && r.nativeSessions?.[home]?.includes(id) ? id : undefined;
@@ -414,47 +468,21 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
       return v;
     },
-    checks: () => verification(async () => {
+    // Everything deterministic that can run before review; browser QA needs the reviewer's scenarios and stays in checks.
+    precheck: () => verification(async () => {
+      await checkVerificationRunner();
       r.phase = 'tests';
       db.save(r, 'verification_phase', { phase: r.phase });
       await clean(r, s);
-      const result: Check[] = [];
-      const enabled = new Set(independentChecks().map(({ name }) => name));
-      for (const c of r.p.checks) {
-        const args = c.argv.map((arg) =>
-          arg.replaceAll('{base}', r.base!).replaceAll('{head}', r.head!),
-        );
-        if (!enabled.has(c.name)) {
-          result.push({ name: c.name, command: args, exit: null, status: 'skipped', output: 'Verification deferred.' });
-          continue;
-        }
-        if (c.host) {
-          try {
-            const hostResult = await runHostCheck(r, c, s, redactSecrets);
-            result.push(hostResult);
-            if (hostResult.exit) break;
-          } catch (error) {
-            if (!(error instanceof Infrastructure) || s.aborted) throw error;
-            result.push({ name: c.name, command: args, exit: null, status: 'blocked',
-              output: redactSecrets(error.message).slice(-1000) });
-          }
-          continue;
-        }
-        try {
-          const v = await container(r, 'command', args, s);
-          let output = (v.out + '\n' + v.err).slice(-10000);
-          for (const ref of Object.values(r.p.checkEnv)) {
-            const secret = process.env[ref];
-            if (secret) output = output.replaceAll(secret, '[redacted]');
-          }
-          result.push({ name: c.name, command: args, exit: v.code, output: redactSecrets(output) });
-          if (v.code) break;
-        } catch (error) {
-          if (!(error instanceof Infrastructure) || s.aborted) throw error;
-          result.push({ name: c.name, command: args, exit: null, status: 'blocked',
-            output: redactSecrets(error.message).slice(-1000) });
-        }
-      }
+      const result = await runChecks(r.p.checks.filter(({ beforeReview }) => beforeReview !== false));
+      await clean(r, s);
+      return result;
+    }),
+    checks: (prior?: Check[]) => verification(async () => {
+      r.phase = 'tests';
+      db.save(r, 'verification_phase', { phase: r.phase });
+      await clean(r, s);
+      const result = await runChecks(r.p.checks, prior);
       await clean(r, s);
       const plan = r.review?.browserScenarios ?? [];
       const deferred = deferredBrowserScenarios(r);

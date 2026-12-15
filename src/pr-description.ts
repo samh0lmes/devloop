@@ -236,8 +236,11 @@ function sections(r: Run, earlyDraft: boolean) {
     ...(r.summary?.limitations ?? []).filter((item) =>
       !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence|browser qa|tests? (?:were |was )?not run|no shell)\b/i.test(item))
       .map((item) => 'Implementation limitation — ' + line(item)),
-    ...(r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
-      .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation)),
+    ...(r.findings
+      ? [...r.findings.filter(({ status }) => status === 'open'), ...r.findings.filter(({ status, kind }) => status === 'deferred' && kind !== 'dependency')]
+        .map(({ status, file, explanation }) => (status === 'open' ? 'Unresolved review blocker — ' : 'Deferred review finding — ') + line(file + ' · ' + explanation))
+      : (r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
+        .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation))),
   ]);
   if (issues.length) put('issues', 'Known issues / blockers', list(issues.slice(0, 10)));
   return entries;
