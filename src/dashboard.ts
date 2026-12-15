@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
@@ -39,7 +39,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve']),
+  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -78,7 +78,7 @@ function latestReview(r: Run, db: Store) {
 }
 function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   if (r.status === 'blocked') {
-    if (r.stage === 'handoff' && r.reason.startsWith('Browser QA is unverified'))
+    if (['checks', 'handoff'].includes(r.stage) && r.reason.startsWith('Browser QA is unverified'))
       return {
         title: 'Fix browser QA before retrying',
         detail: 'Open Budgets & details to see what blocked the scenarios. Restore the test environment, then retry verification on the reviewed commit. Keep the current budget.',
@@ -281,9 +281,9 @@ export function dashboardServer(root: string) {
           const runDir = join(root, name, 'runs', r.id);
           if (!item || r.dir !== runDir || !/^[a-f0-9-]{36}$/i.test(r.id))
             throw Error('Screenshot unavailable.');
-          const expected = join(runDir, 'artifacts', 'qa-');
           const dir = realpathSync(join(qa.directory, 'screenshots'));
-          if (!dir.startsWith(expected) || !dir.slice(expected.length).match(/^[\w-]+\/screenshots$/))
+          const artifactPath = relative(join(runDir, 'artifacts'), dir);
+          if (!/^(?:browser-rerun-[\w-]+\/artifacts\/)?qa-[\w-]+\/screenshots$/.test(artifactPath))
             throw Error('Screenshot unavailable.');
           const path = join(dir, filename);
           const stat = lstatSync(path);

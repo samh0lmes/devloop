@@ -104,4 +104,18 @@ if (args[0] === 'ps') console.log(${JSON.stringify([name + '-browser-0', name, n
   assert.equal(runner.includes('DATABASE_URL'), false);
   assert.ok(list.includes('label=devloop.run=' + r.id));
   assert.deepEqual(removals.map((cmd) => cmd.at(-1)), [name, name + '-browser-1', name + '-browser-0']);
+
+  writeFileSync(join(root, 'docker'), String.raw`#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'run' && !args.includes('-d')) {
+  console.log('DEVLOOP_QA partial observation');
+  console.error('local browser diagnostic');
+  setInterval(() => {}, 200);
+}
+`, { mode: 0o755 });
+  r.limits.commandSeconds = 1;
+  const interrupted = await browserContainer(r, ['true'], AbortSignal.timeout(10000));
+  assert.equal(interrupted.code, 124);
+  assert.match(interrupted.out, /partial observation/);
+  assert.match(interrupted.err, /local browser diagnostic[\s\S]*timed out/);
 });

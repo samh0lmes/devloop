@@ -8,6 +8,8 @@ const envKey = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
 const path = z.string().refine(isAbsolute, 'expected absolute path');
 const argv = z.array(z.string()).min(1);
 const dockerImage = z.string().regex(/^[\w][\w./:@-]*$/);
+const checkoutPath = z.string().regex(/^[\w.-]+(?:\/[\w.-]+)*$/)
+  .refine((value) => value.split('/').every((part) => !['.', '..', '.git'].includes(part)));
 const isolatedBrowser = z.strictObject({
   services: z.array(z.strictObject({
     image: dockerImage,
@@ -19,6 +21,10 @@ const isolatedBrowser = z.strictObject({
   ),
   env: z.record(envKey, envKey).optional(),
   prepare: z.array(argv).optional(),
+  setupCache: z.strictObject({
+    directories: z.array(checkoutPath).min(1).max(8),
+    inputs: z.array(checkoutPath).min(1).max(20),
+  }).optional(),
 });
 const prefix = z.string().regex(/^[A-Z][A-Z0-9]*$/);
 export const ticketKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/);

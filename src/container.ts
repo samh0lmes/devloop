@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Infrastructure } from './contract.ts';
-import { command, success } from './proc.ts';
+import { command, CommandTimeout, success } from './proc.ts';
 import { work, bare, hostEnv } from './git.ts';
 import type { Run } from './state.ts';
 
@@ -165,6 +165,10 @@ export async function container(
         'Container/command unavailable: ' + result.err.slice(-1500),
       );
     return result;
+  } catch (error) {
+    if (browser && error instanceof CommandTimeout && !s.aborted)
+      return { code: 124, out: error.out, err: error.err + '\n' + error.message };
+    throw error;
   } finally {
     try {
       if (!browser?.network) await sweep(r);

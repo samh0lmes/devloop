@@ -36,6 +36,7 @@ import { doctor } from './doctor.ts';
 import { runMetrics } from './metrics.ts';
 import { actions, checkImplementationRunner } from './actions.ts';
 import { browserQAPassed } from './browser-evidence.ts';
+import { rerunBrowserQA } from './browser-rerun.ts';
 import { executionSlot, tryLease } from './leases.ts';
 import { assertRunPaths, privateHome, removeTemporaryRunFiles } from './local-paths.ts';
 import { privateJSON, protectProject, redact } from './redact.ts';
@@ -47,6 +48,7 @@ const usage = `devloop init [--project NAME]
 devloop ui [--port PORT] [--foreground]
 devloop pause TICKET
 devloop approve TICKET [--project NAME]
+devloop browser-qa TICKET [--revision SHA] [--project NAME]
 devloop workspace-start|workspace-stop|workspace-restart TICKET [--project NAME]
 devloop open-editor|open-terminal|resume-agent TICKET [--project NAME]
 devloop budget TICKET --limit NAME=VALUE
@@ -64,7 +66,7 @@ devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--ex
 run, resume and retry accept repeated --limit NAME=VALUE overrides.
 Set --provider, --model and --effort for implementation. Prefix these with
 review-, remediation- or qa- for the other stages. Use --scripted-qa to skip QA agent assessment.
-run, resume and retry run in the background. Add --foreground to wait in this terminal.
+run, resume, retry and browser-qa run in the background. Add --foreground to wait in this terminal.
 DEVLOOP_HOME selects the configuration and state directory (default ~/.devloop).`;
 type LaunchReply = { started: string } | { error: string };
 
@@ -137,6 +139,7 @@ async function main() {
       'token-budget': { type: 'string' },
       patch: { type: 'string' },
       'patch-base': { type: 'string' },
+      revision: { type: 'string' },
       foreground: { type: 'boolean' },
       help: { type: 'boolean' },
     },
@@ -173,6 +176,7 @@ async function main() {
       'open-editor', 'open-terminal', 'resume-agent', 'workspace-agent',
       'init',
       'budget',
+      'browser-qa',
       'pause',
       'respond',
       'doctor',
@@ -190,6 +194,8 @@ async function main() {
     ].includes(cmd)
   )
     throw Error(usage);
+  if (v.revision !== undefined && (cmd !== 'browser-qa' || !/^[a-f0-9]{40}$/.test(v.revision)))
+    throw Error('--revision requires browser-qa and a full commit SHA');
   if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
     (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
     throw Error('--patch FILE and --patch-base FULL-SHA must be used together with rebase');
@@ -226,7 +232,7 @@ async function main() {
   if (v['token-budget'] !== undefined && cmd !== 'retry')
     throw Error('--token-budget requires retry');
   if (
-    (['run', 'resume', 'retry'].includes(cmd) ||
+    (['run', 'resume', 'retry', 'browser-qa'].includes(cmd) ||
       (cmd === 'respond' && v.resume)) &&
     !v.foreground
   ) {
@@ -445,7 +451,7 @@ async function main() {
         return;
       }
       if (cmd === 'run' && r) throw Error('Run already exists. Use status or resume.');
-      if (['run', 'resume', 'retry'].includes(cmd) || (cmd === 'respond' && v.resume)) {
+      if (['run', 'resume', 'retry', 'browser-qa'].includes(cmd) || (cmd === 'respond' && v.resume)) {
         if (r && db.cancelled(key)) throw Error('Run is cancelled');
         const leases = join(root, 'leases');
         releaseTicket = tryLease(leases, 'github-ticket:' + (r?.p ?? p).github.repo.toLowerCase() + ':' + key);
@@ -470,6 +476,30 @@ async function main() {
       assertRunPaths(db.path, r);
       if (v['if-version'] && controlVersion(r) !== v['if-version'])
         throw Error('Run changed. Refresh and try again.');
+      if (cmd === 'browser-qa') {
+        const ctrl = new AbortController();
+        const stop = () => ctrl.abort();
+        const timer = setInterval(() => { if (db.cancelled(key)) stop(); }, 250);
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+        try {
+          delete r.browserRerunError;
+          db.save(r, 'browser_qa_rerun_started');
+          notifyLauncher({ started: 'Browser QA started for ' + key + '.' });
+          const result = await rerunBrowserQA(r, db, p, ctrl.signal, v.revision);
+          console.log(privateJSON(result, 2));
+          if (!result.passed) process.exitCode = 2;
+        } catch (error) {
+          r.browserRerunError = redact((error as Error).message);
+          db.save(r, 'browser_qa_rerun_failed', { message: r.browserRerunError });
+          throw error;
+        } finally {
+          clearInterval(timer);
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+        }
+        return;
+      }
       if (cmd === 'rebase') {
         const leases = join(root, 'leases');
         releaseTicket = tryLease(leases, 'github-ticket:' + r.p.github.repo.toLowerCase() + ':' + key);
@@ -683,8 +713,8 @@ async function main() {
           r.p.development ??= p.development;
           r.p.manualQA ??= p.manualQA;
         }
-        if (r.stage === 'handoff' && r.head && r.approval === r.head && (
-          r.browserNeeded && !browserQAPassed(r) && p.browser?.flows.length ||
+        if (['checks', 'handoff'].includes(r.stage) && r.head && r.approval === r.head && (
+          r.browserNeeded && !browserQAPassed(r) && (p.browser?.flows.length || p.browser?.external) ||
           r.checks?.some(({ status }) => status === 'blocked')
         )) {
           if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
@@ -696,6 +726,7 @@ async function main() {
           delete r.browserEvidence;
           delete r.qaAssessment;
           delete r.qaArtifacts;
+          delete r.precheck;
           delete r.verified;
           r.checksAfterSetup = true;
           r.stage = 'setup';
