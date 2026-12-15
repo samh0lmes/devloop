@@ -75,6 +75,7 @@ function applyReview(r: Run): Stage {
   if (requestDependencyDecision(r, dependencies))
     return 'review';
   r.approval = r.head;
+  r.reviewedHead = r.head;
   return 'checks';
 }
 async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
@@ -375,5 +376,13 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
       limit: r.limitStop,
       question: r.pendingInput,
     })) db.finishCancellation(r);
+    else if (r.pr && r.head && r.publishedHead === r.head && !s.aborted) {
+      const rounds = (r.priorReviewRounds ?? 0) + db.completedReviews(r).length;
+      try {
+        await a.refreshPR({ ...r, rounds });
+      } catch (error) {
+        db.save(r, 'pr_summary_refresh_failed', { message: (error as Error).message });
+      }
+    }
   }
 }

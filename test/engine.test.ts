@@ -76,6 +76,9 @@ function fixture(t: any, key = 'DEMO-1') {
       calls.push('publish');
       return 'https://example.invalid/pr/1';
     },
+    async refreshPR(snapshot: typeof r) {
+      calls.push('refresh:' + snapshot.status + ':' + snapshot.rounds);
+    },
     async recover() {
       calls.push('recover');
     },
@@ -93,6 +96,22 @@ function fixture(t: any, key = 'DEMO-1') {
     run: () => execute(r, a, db, new AbortController().signal),
   };
 }
+test('a browser failure at the review limit refreshes the published draft with completed review evidence', async (t) => {
+  const { r, a, run, calls } = fixture(t);
+  r.limits = { ...r.limits, reviews: 1 };
+  const draft = a.draft;
+  a.draft = async () => {
+    r.publishedHead = r.head;
+    return draft();
+  };
+  a.checks = async () => [{ name: 'Browser QA', exit: 1, output: 'Browser assertion failed' }];
+  await run();
+  assert.equal(r.status, 'paused');
+  assert.equal(r.approval, undefined);
+  assert.equal(r.reviewedHead, r.head);
+  assert.ok(calls.includes('refresh:paused:1'));
+});
+
 test('global, project and CLI models compose independently; unsupported effort or alias fails', () => {
   const project = {
     ...p,

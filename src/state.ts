@@ -153,6 +153,7 @@ export interface Run {
   session?: string;
   summary?: Implementation;
   approval?: string;
+  reviewedHead?: string;
   verified?: string;
   review?: Review;
   checks?: Check[];

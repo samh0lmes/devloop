@@ -3,7 +3,7 @@ import { Human } from './contract.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
-import { body, updatePRBody } from './pr-description.ts';
+import { body, updatePRBody, updatePRProgress } from './pr-description.ts';
 import { publishScreenshots } from './qa-artifacts.ts';
 import {
   clean,
@@ -87,12 +87,21 @@ async function lookup(r: Run, s: AbortSignal): Promise<Pull | undefined> {
   return pr;
 }
 async function refreshDescription(r: Run, pr: Pull, s: AbortSignal, earlyDraft = false) {
-  const description = updatePRBody(r, pr.body, earlyDraft);
+  await saveDescription(r, pr, updatePRBody(r, pr.body, earlyDraft), s);
+}
+
+async function saveDescription(r: Run, pr: Pull, description: string, s: AbortSignal) {
   if (description === pr.body) return;
   await gh(r, [
     'api', '--method', 'PATCH', 'repos/' + r.p.github.repo + '/pulls/' + pr.number,
     '--input', '-',
   ], s, JSON.stringify({ body: description }));
+}
+
+export async function refreshRunPR(r: Run, signal: AbortSignal) {
+  const s = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  const pr = await lookup(r, s);
+  if (pr && pr.headRefOid === r.head) await saveDescription(r, pr, updatePRProgress(r, pr.body), s);
 }
 
 async function currentPR(r: Run, s: AbortSignal) {
