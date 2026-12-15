@@ -11,7 +11,7 @@ import { withLease } from './leases.ts';
 import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
-import { identity, publish, publishDraft, gh, checkCI, handoff } from './github.ts';
+import { identity, publish, publishDraft, checkCI, handoff, existingTicketPR } from './github.ts';
 import { applyFileOps } from './file-ops.ts';
 import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
@@ -365,25 +365,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           url: '', labels: [], comments: [], links: [] };
         return;
       }
-      const hits = JSON.parse(
-        await gh(
-          r,
-          [
-            'pr',
-            'list',
-            '--repo',
-            r.p.github.repo,
-            '--state',
-            'open',
-            '--search',
-            r.key + ' in:title,body',
-            '--json',
-            'url,title',
-          ],
-          s,
-        ),
-      );
-      if (hits.length) throw new Human('Existing ticket PR: ' + hits[0].url);
+      const existing = await existingTicketPR(r, s);
+      if (existing) throw new Human('Existing ticket PR: ' + existing);
       if (!r.ticket) {
         const fetched = await agent('ticket', r.models.implementation, 'ticket', ticketPrompt(r.key), undefined);
         r.ticket = checkedTicket(r.p, r.key, fetched.value, fetched.calls);

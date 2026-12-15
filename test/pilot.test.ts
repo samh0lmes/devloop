@@ -123,8 +123,16 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
  const add=f=>fs.appendFileSync(root+'/'+f,'1');
  const runs=fs.existsSync(root+'/runs')?JSON.parse(fs.readFileSync(root+'/runs')):[];
  const last=runs.at(-1);
+ const stacked={url:'https://example.invalid/pr/2',title:'DEMO-2 Polish the UI',branch:'contributor/demo-2',
+   body:'Stacked on #1. DEMO-1 tracks the underlying change.'};
  if(args[0]==='api'){
    if(args.includes('user'))console.log('fixture');
+   else if(args.includes('repos/fixture/main/pulls?state=open&per_page=100')){
+     console.log(JSON.stringify(stacked));
+     console.log(JSON.stringify({url:'https://example.invalid/pr/10',title:'DEMO-10 Different issue',branch:'contributor/demo-10'}));
+     if(pr)console.log(JSON.stringify({url:pr.url,title:${browserCase === 'pass' ? "'Change value'" : "'[DEMO-1] Change value'"},
+       branch:${browserCase === 'pass' ? 'pr.branch' : "'contributor/change-value'"}}));
+   }
    else if(args.some(x=>x.endsWith('/dispatches'))){
      if(!pr.isDraft)throw Error('Early handoff');const head=sha(pr.branch);
      const run={id:runs.length+1,head_sha:head,head_branch:pr.branch,event:'workflow_dispatch',path:'.github/workflows/lint_and_tests.yml',status:'completed',conclusion:runs.length||${browserCase !== 'pass'}?'success':'failure',html_url:'https://example.invalid/actions/'+head};
@@ -150,6 +158,8 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
      throw Error('Draft must describe pending verification');
    fs.writeFileSync(root+'/pr',JSON.stringify({number:1,url:'https://example.invalid/pr/1',body,state:'OPEN',baseRefName:'main',branch,isCrossRepository:false,isDraft:true,author:{login:'fixture'},assignees:[],reviewRequests:[],latestReviews:[]}));
    process.exit(1);
+ }else if(args.includes('--search')){
+   console.log(JSON.stringify([stacked]));
  }else if(!pr){
    console.log('[]');
  }else{
@@ -278,6 +288,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   const initial = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
   assert.equal(initial.isDraft, true);
   assert.match(initial.body, /Independent review and verification are pending/);
+  await assert.rejects(actions(r, db, sig).fetch(), /Existing ticket PR: https:\/\/example\.invalid\/pr\/1/);
   initial.body += '\n\nHuman triage notes';
   writeFileSync(join(dir, 'pr'), JSON.stringify(initial));
   recordResponse(r, db, 'Three is the threshold.');
