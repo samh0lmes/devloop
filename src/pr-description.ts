@@ -56,6 +56,71 @@ function commandLabel(argv: string[]) {
   return ' (' + '`' + excerpt.replaceAll('`', 'ꞌ').replace(/[\r\n]/g, ' ') + '`' + ')';
 }
 
+function nextStep(r: Run) {
+  const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
+  const evidence = browserQA(r);
+  const browserPassed = browserQAPassed(r);
+  const browserRequired = !!(r.browserNeeded || r.review?.browserScenarios?.length);
+  const ci = r.ci?.head === r.head ? r.ci : undefined;
+  if (r.pendingInput) return 'Resolve the pending decision in DevLoop.';
+  if (r.status === 'done') return 'Review the PR for merge.';
+  if (ci?.conclusion === 'failure') return 'Diagnose the failed GitHub Actions workflow and rerun it.';
+  if (evidence?.attempted && !browserPassed) return 'Inspect the browser QA results and rerun the affected scenarios on this revision.';
+  if (r.limitStop) return 'Resolve any remaining verification gaps and review the limit in DevLoop.';
+  if (r.status === 'paused' || r.status === 'blocked') return 'Review the pause details in DevLoop before continuing.';
+  if (!reviewed) return 'Complete independent code review on this revision.';
+  if (browserRequired && !browserPassed) return 'Complete browser QA on this revision.';
+  if (r.verified !== r.head) return 'Complete the configured verification checks.';
+  if (r.p?.github.workflow && ci?.conclusion !== 'success') return 'Wait for GitHub Actions to pass on this revision.';
+  if (r.status === 'awaiting_manual_qa' || (r.stage === 'handoff' && (r.p?.manualQA ?? !!r.p?.development) && r.manualApproval !== r.head))
+    return 'Review the tested revision and approve the DevLoop handoff.';
+  return 'Complete the DevLoop handoff.';
+}
+
+function progress(r: Run) {
+  const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
+  const browserRequired = !!(r.browserNeeded || r.review?.browserScenarios?.length);
+  const check = (complete: boolean, label: string) => '- [' + (complete ? 'x' : ' ') + '] ' + label;
+  return [
+    check(reviewed, 'Implementation complete'),
+    check(reviewed, 'Code review rounds completed: ' + r.rounds),
+    browserRequired ? check(browserQAPassed(r), 'Browser QA completed') : '- Browser QA did not apply to this revision.',
+    '',
+    '**Next step** ' + nextStep(r),
+  ].join('\n');
+}
+
+function handoff(r: Run) {
+  const head = r.head;
+  const evidence = browserQA(r);
+  const ci = r.ci?.head === head ? r.ci : undefined;
+  const ciURL = link(ci?.url);
+  const prURL = link(r.pr)?.slice(1, -1);
+  const headIsCommit = !!head && /^[a-f0-9]{40,64}$/.test(head);
+  const browserPending = !!(r.browserNeeded || r.review?.browserScenarios?.length) && !browserQAPassed(r);
+  const reviewComplete = !!head && (r.reviewedHead === head || r.approval === head);
+  const checks = r.verified === head && head ? r.checks?.filter(({ exit }) => exit === 0).length ?? 0 : 0;
+  const notes = [
+    headIsCommit ? 'DevLoop revision `' + head + '`.' : 'Start from the current PR head.',
+    reviewComplete ? 'Independent review completed on this revision.' : 'Independent review is pending on this revision.',
+    ...(checks ? [checks + ' verification ' + (checks === 1 ? 'check passed.' : 'checks passed.')] : []),
+    ...(evidence?.scenarios.length ? ['Browser QA reported ' +
+      evidence.scenarios.filter(({ status }) => status === 'passed').length + ' of ' + evidence.scenarios.length +
+      ' scenarios passed' + (browserPending ? '. Browser verification is incomplete.' : '.')] : browserPending ? ['Browser QA is pending.'] : []),
+    ...(ci?.conclusion ? [(ciURL ? '[GitHub Actions](' + ciURL + ')' : 'GitHub Actions') + ' reported ' + line(ci.conclusion) + '.'] : []),
+  ];
+  const prompt = [
+    'Continue ' + line(r.key) + ' on the existing pull request' + (prURL ? ' at ' + prURL : '') + '.',
+    headIsCommit ? 'DevLoop recorded its results at ' + head + '. Confirm the PR head before relying on them.' :
+      'Confirm the current PR head before starting.',
+    'Read the linked ticket, PR diff, repository instructions, and verification notes.',
+    nextStep(r),
+    ...(browserPending ? ['Run the pending browser scenarios locally with isolated test data and record the results.'] : []),
+    'Report the tested commit, checks and outcomes, any remaining blocker, and the next action. Leave the PR open for human review.',
+  ];
+  return [list(notes), '**Prompt to give an agent**', '```text\n' + prompt.join('\n') + '\n```'].join('\n\n');
+}
+
 function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
   const template = r.p?.prFormat === 'template';
@@ -63,7 +128,7 @@ function sections(r: Run, earlyDraft: boolean) {
   const put = (key: string, title: string, content: string) => {
     if (!template) return entries.set(key, '## ' + title + '\n\n' + content);
     const level = key === 'summary' ? '### Description' : key === 'reason' ? '### Reason/Reference' : '#### ' + title;
-    const lead = key === 'summary' || key === 'reason' || testing ? '' : '### Testing\n\n';
+    const lead = ['summary', 'progress', 'handoff', 'reason'].includes(key) || testing ? '' : '### Testing\n\n';
     if (lead) testing = true;
     return entries.set(key, lead + level + '\n\n' + content);
   };
@@ -74,6 +139,8 @@ function sections(r: Run, earlyDraft: boolean) {
     ticket ? '[' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' : line(r.ticket?.title ?? r.key),
     list(summary.slice(0, 4).map((item) => line(item))),
   ].join('\n\n'));
+  put('progress', 'DevLoop progress', progress(r));
+  put('handoff', 'Handoff notes', handoff(r));
 
   if (template)
     put('reason', 'Reason/Reference', ticket
@@ -178,6 +245,25 @@ function sections(r: Run, earlyDraft: boolean) {
 
 const section = (key: string, content: string) =>
   '<!-- devloop-section:' + key + ':' + hash(content) + ' -->\n' + content + '\n<!-- /devloop-section:' + key + ' -->';
+
+export function updatePRProgress(r: Run, existing: string) {
+  const heading = r.p?.prFormat === 'template' ? '####' : '##';
+  const summaryEnd = '<!-- /devloop-section:summary -->';
+  let anchor = existing.includes(summaryEnd) ? summaryEnd : '<!-- devloop-run:' + r.id + ' -->';
+  for (const [key, content] of [
+    ['progress', heading + ' DevLoop progress\n\n' + progress(r)],
+    ['handoff', heading + ' Handoff notes\n\n' + handoff(r)],
+  ]) {
+    const next = section(key, content);
+    const end = '<!-- /devloop-section:' + key + ' -->';
+    const previous = new RegExp('<!-- devloop-section:' + key + ':([a-f0-9]+) -->\\n([\\s\\S]*?)\\n' + end);
+    existing = previous.test(existing)
+      ? existing.replace(previous, (block, checksum: string, body: string) => hash(body) === checksum ? next : block)
+      : existing.replace(anchor, () => anchor + '\n\n' + next);
+    anchor = end;
+  }
+  return existing;
+}
 
 export function body(r: Run, earlyDraft = false) {
   return ['<!-- devloop-run:' + r.id + ' -->',

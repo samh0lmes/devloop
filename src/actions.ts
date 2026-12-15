@@ -11,7 +11,7 @@ import { withLease } from './leases.ts';
 import { verifyExclusively } from './verification.ts';
 import { checkedTicket, ticketContextSchema, ticketPrompt } from './linear.ts';
 import { agentStatus, runAgent, type AgentRequest } from './agent.ts';
-import { identity, publish, publishDraft, checkCI, handoff, existingTicketPR } from './github.ts';
+import { identity, publish, publishDraft, checkCI, handoff, existingTicketPR, refreshRunPR } from './github.ts';
 import { applyFileOps } from './file-ops.ts';
 import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
@@ -580,6 +580,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     handoff: (hold?: boolean) => handoff(r, s, hold),
     draft: () => publishDraft(r, s),
     publish: () => publish(r, s),
+    refreshPR: (snapshot: Run) => refreshRunPR(snapshot, s),
     recover: () => sweep(r),
   };
 }

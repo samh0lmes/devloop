@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assessBrowserEvidence, providerBrowserScenarios } from '../src/browser-evidence.ts';
 import { configSchema, example, resolveModels } from '../src/config.ts';
-import { body, updatePRBody } from '../src/pr-description.ts';
+import { body, updatePRBody, updatePRProgress } from '../src/pr-description.ts';
 import { collectScreenshots, publishScreenshots } from '../src/qa-artifacts.ts';
 import { newRun } from '../src/state.ts';
 
@@ -39,6 +39,68 @@ test('backend handoff omits screenshots and keeps command output in artifacts', 
   assert.match(markdown, /## Summary[\s\S]*linear.app[\s\S]*## Browser QA results[\s\S]*## Manual QA checklist[\s\S]*## Verification/);
   assert.match(markdown, /Unit tests — passed \(`npm test`\)/);
   assert.doesNotMatch(markdown, /Screenshots|Private diagnostic output/);
+});
+
+test('the progress checklist distinguishes review, browser QA and the next step', () => {
+  const r = fixture();
+  r.rounds = 9;
+  r.reviewedHead = head;
+  delete r.approval;
+  r.ci = { head, workflow: 'checks.yml', conclusion: 'failure' };
+  let markdown = body(r);
+  assert.match(markdown, /\[x\] Implementation complete\n- \[x\] Code review rounds completed: 9\n- \[ \] Browser QA completed/);
+  assert.match(markdown, /Next step\*\* Diagnose the failed GitHub Actions workflow/);
+
+  r.head = 'b'.repeat(40);
+  markdown = updatePRBody(r, markdown, true);
+  assert.match(markdown, /\[ \] Implementation complete\n- \[ \] Code review rounds completed: 9\n- \[ \] Browser QA completed/);
+  assert.match(markdown, /Next step\*\* Complete independent code review/);
+  assert.equal(markdown.match(/## DevLoop progress/g)?.length, 1);
+
+  r.approval = r.verified = r.head;
+  r.browserEvidence = assessBrowserEvidence(r.head, scenarios, scenarios.map(({ id }) =>
+    report(id, 'passed', 'Observed on this revision'),
+  ).join('\n'));
+  assert.match(updatePRBody(r, markdown), /\[x\] Browser QA completed/);
+});
+
+test('refreshing the progress of a paused PR preserves the author and verification sections', () => {
+  const r = fixture();
+  const previous = body(r).replace('Show recent activity and its date.', 'Author edit.');
+  r.rounds = 11;
+  r.status = 'paused';
+  r.reason = 'A diagnostic that belongs in the run details';
+  const updated = updatePRProgress(r, previous);
+  assert.match(updated, /Author edit\./);
+  assert.match(updated, /Unit tests — passed/);
+  assert.match(updated, /Code review rounds completed: 11/);
+  assert.match(updated, /Review the pause details in DevLoop/);
+  assert.doesNotMatch(updated, /A diagnostic that belongs/);
+  assert.equal(updatePRProgress(r, updated), updated);
+  const legacy = previous.replace(/<!-- devloop-section:progress:[\da-f]+ -->[\s\S]*?<!-- \/devloop-section:progress -->\n\n/, '');
+  assert.equal(updatePRProgress(r, legacy), updated);
+  const edited = updated.replace('Report the tested commit', 'For this ticket, report the tested commit');
+  assert.equal(updatePRProgress(r, edited), edited);
+});
+
+test('handoff gives another agent the PR context and outstanding work for the current revision', () => {
+  const r = fixture();
+  r.pr = 'https://github.com/example/demo/pull/12';
+  r.ci = { head, workflow: 'checks.yml', conclusion: 'failure' };
+  r.browserEvidence = assessBrowserEvidence(head, scenarios,
+    report('desktop', 'passed', 'Confirmed in the browser'));
+  const current = body(r);
+  assert.match(current, /## Handoff notes[\s\S]*Independent review completed[\s\S]*1 of 2 scenarios passed/);
+  assert.match(current, /\`\`\`text\nContinue DEMO-22 on the existing pull request at https:\/\/github.com\/example\/demo\/pull\/12\./);
+  assert.match(current, /Diagnose the failed GitHub Actions workflow[\s\S]*Run the pending browser scenarios locally/);
+
+  r.head = 'c'.repeat(40);
+  const updated = updatePRProgress(r, current);
+  const handoff = updated.split('## Handoff notes')[1].split('<!-- /devloop-section:handoff -->')[0];
+  assert.match(handoff, /Independent review is pending on this revision/);
+  assert.doesNotMatch(handoff, /reported failure|1 of 2 scenarios passed/);
+  const legacy = current.replace(/<!-- devloop-section:handoff:[\da-f]+ -->[\s\S]*?<!-- \/devloop-section:handoff -->\n\n/, '');
+  assert.equal(updatePRProgress(r, legacy), updated);
 });
 
 test('blocked and partial QA show observations, concrete manual checks and the merge gate', () => {
