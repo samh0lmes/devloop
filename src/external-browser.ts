@@ -1,4 +1,4 @@
-import { loginCredential, missingLoginMessage } from './config.ts';
+import { liveLoginForm, loginCredential, missingLoginMessage } from './config.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,7 +85,8 @@ export async function signIn(
 ) {
   const email = loginCredential(login, 'email', r.project)!;
   const password = loginCredential(login, 'password', r.project)!;
-  const { form } = login;
+  const form = login.form ?? liveLoginForm(r.project);
+  if (!form) throw new Infrastructure('browser.external.login.form is missing for project ' + r.project + '. Add it to config.json (see the README), then resume.');
   const failure = (reason: string) => new Infrastructure('Sign-in failed for the browser test account: ' + redact(reason) +
     '. Check the account and browser.external.login.form in config.json.');
   const { chromium } = await import('playwright-core');

@@ -373,6 +373,17 @@ export function liveLoginDefaults(project: string): { email?: string; password?:
   }
 }
 
+/** Runs started before `login.form` existed have no form in their saved snapshot, so fall back to the current config. */
+export function liveLoginForm(project: string) {
+  try {
+    const file = join(process.env.DEVLOOP_HOME ?? join(homedir(), '.devloop'), 'config.json');
+    const form = JSON.parse(readFileSync(file, 'utf8')).projects?.[project]?.browser?.external?.login?.form;
+    return form ? { signInPath: 'sign_in', ...form } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function loginCredential(login: Login, field: 'email' | 'password', project: string) {
   return process.env[login[field]] || liveLoginDefaults(project)?.[field];
 }

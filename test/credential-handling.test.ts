@@ -124,3 +124,19 @@ test('a rejected sign-in fails with an actionable message that holds no credenti
     (error: Error) => error instanceof Infrastructure && /did not accept the credentials/.test(error.message) && /browser\.external\.login\.form/.test(error.message) && !/SENTINEL|qa@example/.test(error.message),
   );
 });
+
+test('a run saved before login.form existed signs in with the form from the current config', { skip: !chromeInstalled && 'Google Chrome is not installed' }, async (t) => {
+  const site = await loginServer({ email: 'qa@example.com', password: 'SENTINEL-site-pw' }, 'SESSION-value-1f9e');
+  t.after(() => site.close());
+  const { dir } = home('SENTINEL-site-pw');
+  t.after(() => { delete process.env.DEVLOOP_HOME; });
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ projects: { demo: { browser: { external: { login: { ...login, form, defaults: { email: 'qa@example.com', password: 'SENTINEL-site-pw' } } } } } } }));
+  const r = run(dir, 'SENTINEL-site-pw');
+  const old = { ...r.p.browser!.external!.login! } as Record<string, unknown>;
+  delete old.form;
+  await signIn(r, old as never, site.origin, site.origin, join(dir, 'session.json'), (v) => v, AbortSignal.timeout(60000));
+  assert.match(readFileSync(join(dir, 'session.json'), 'utf8'), /SESSION-value-1f9e/);
+  delete (old as { form?: unknown }).form;
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ projects: { demo: { browser: { external: { login } } } } }));
+  await assert.rejects(signIn(r, old as never, site.origin, site.origin, join(dir, 's2.json'), (v) => v, AbortSignal.timeout(60000)), /login\.form is missing/);
+});
