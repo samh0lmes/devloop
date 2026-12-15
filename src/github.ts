@@ -29,6 +29,19 @@ export async function identity(r: Run, s: AbortSignal) {
   if (who.toLowerCase() !== r.p.github.account.toLowerCase())
     throw new Human('GitHub account mismatch: ' + who);
 }
+export async function existingTicketPR(r: Run, s: AbortSignal): Promise<string | undefined> {
+  const title = new RegExp('^(?:\\[' + r.key + '\\]|' + r.key + '(?=$|[\\s:]))', 'i');
+  const branch = new RegExp('(?:^|/)' + r.key + '(?=$|[-_])', 'i');
+  const rows = await gh(r, [
+    'api', '--paginate', 'repos/' + r.p.github.repo + '/pulls?state=open&per_page=100',
+    '--jq', '.[] | {url: .html_url, title, branch: .head.ref} | @json',
+  ], s);
+  // A PR body can mention other tickets and GitHub PR numbers.
+  for (const row of rows.split('\n').filter(Boolean)) {
+    const pr: { url: string; title: string; branch: string } = JSON.parse(row);
+    if (title.test(pr.title) || branch.test(pr.branch)) return pr.url;
+  }
+}
 export { body } from './pr-description.ts';
 interface Pull {
   number: number;
