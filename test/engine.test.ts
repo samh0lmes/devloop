@@ -34,6 +34,10 @@ const block: Review = {
     },
   ],
 };
+const distinctBlocker = (n: number): Review => ({
+  ...ok,
+  findings: [{ ...block.findings[0], file: 'file' + n + '.ts', explanation: 'Distinct problem number ' + n }],
+});
 function fixture(t: any, key = 'DEMO-1') {
   const path = root(),
     db = new Store(join(path, 'demo')),
@@ -57,6 +61,9 @@ function fixture(t: any, key = 'DEMO-1') {
     async review() {
       calls.push('review');
       return ok;
+    },
+    async precheck() {
+      return [] as { name: string; exit: number | null; output: string }[];
     },
     async checks() {
       calls.push('checks');
@@ -247,7 +254,7 @@ test('a fix review keeps prior required browser scenarios when the decisions are
   const paging = { id: 'page', steps: 'Choose page 2', expected: 'Rows 21 through 40 appear' };
   f.a.review = async () => f.r.rounds === 1
     ? { ...block, browserScenarios: [filters, paging] }
-    : { ...ok, browserScenarios: [filters] };
+    : { ...ok, browserScenarios: [filters], resolved: [{ id: 'F1', status: 'resolved' as const, evidence: 'fixed' }] };
   await f.run();
   assert.equal(f.r.status, 'done');
   assert.deepEqual(f.r.review?.browserScenarios, [filters, paging]);
@@ -261,7 +268,7 @@ test('all blocking reviews exhaust the shared three-round limit', async (t) => {
   };
   f.a.review = async () => {
     assert.equal(drafts.at(-1), f.r.head);
-    return block;
+    return { ...distinctBlocker(f.r.rounds), resolved: f.r.rounds > 1 ? [{ id: 'F' + (f.r.rounds - 1), status: 'resolved' as const, evidence: 'fixed' }] : [] };
   };
   await f.run();
   assert.equal(f.r.status, 'paused');

@@ -27,7 +27,7 @@ const labels = {
 };
 const steps = [
   ['Prepare', ['preflight', 'fetch', 'prepare', 'setup']],
-  ['Code', ['implement', 'snapshot', 'draft']],
+  ['Code', ['implement', 'snapshot', 'draft', 'precheck']],
   ['Review', ['review']],
   ['Tests & QA', ['checks']],
   ['PR & CI', ['publish', 'ci', 'teardown', 'handoff', 'done']],
@@ -218,6 +218,7 @@ function budgetEditor(r, stop) {
 }
 function currentActivity(r) {
   if (r.stage === 'implement') return r.manualFeedback || r.remediating ? 'Addressing feedback' : 'Implementing';
+  if (r.stage === 'precheck') return 'Running checks before review';
   if (r.stage === 'review') return 'Reviewing';
   if (r.stage === 'checks') return r.phase === 'browser' ? 'Running browser QA' : 'Running tests';
   if (r.stage === 'ci') return 'Waiting for CI';
@@ -363,6 +364,25 @@ function buildCard(r) {
     const guidance = resumeGuidance(r, stop);
     if (guidance) d.append(guidance);
     if (r.latestReview) d.append(reviewOverview(r.latestReview));
+    if (r.tracking?.unresolved.length) {
+      const section = el('section', 'review-overview');
+      const { open, deferred, resolved, dismissed } = r.tracking.counts;
+      section.append(el('h4', '', 'Findings across rounds'),
+        el('p', 'muted context', open + ' open · ' + deferred + ' deferred · ' + resolved + ' resolved · ' + dismissed + ' dismissed'));
+      const list = el('ul', 'review-findings');
+      for (const finding of r.tracking.unresolved) {
+        const item = el('li');
+        const header = el('div', 'row');
+        header.append(
+          el('span', finding.status === 'open' ? 'tag warm' : 'tag', finding.status === 'open' ? 'Unresolved blocker' : 'Deferred'),
+          el('small', 'muted', finding.id + ' · ' + finding.file + (finding.line ? ':' + finding.line : '') + ' · ' + finding.severity),
+        );
+        item.append(header, el('p', 'context', finding.explanation));
+        list.append(item);
+      }
+      section.append(list);
+      d.append(section);
+    }
     if (stop) d.append(budgetEditor(r, stop));
     if (q) {
       textLine(d, 'Example', q.example);

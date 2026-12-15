@@ -73,6 +73,8 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
         '-e',
         "if(Number(require('fs').readFileSync('value','utf8'))<3)process.exit(1)",
       ],
+      // These cases exercise failures that surface after review; a failure before it is fixed first.
+      beforeReview: false,
     },
   ];
   if (browserCase === 'pass') p.checks.push({
@@ -237,7 +239,9 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
      const fail=fs.readFileSync(cwd+'/value','utf8')==='2';
      const question={kind:'product_decision',question:'Which threshold?',context:'There are two values',example:'Should a value of 2 pass?',recommendation:'Use 3, the minimum in the ticket.',reason:'The threshold determines correctness'};
      result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
-       findings:fail&&prior?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[]};
+       findings:fail&&prior?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[],
+       // A verification review gives every outstanding blocker an explicit disposition.
+       resolved:fail?[]:[...prompt.matchAll(/"id":"(F\\d+)","status":"open"/g)].map(m=>({id:m[1],status:'resolved',evidence:'The fix diff corrects it'}))};
    }
  }
  emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(result)}});
@@ -446,7 +450,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   assert.doesNotMatch(calls[1].prompt, /write ticket-specific assertions/);
   assert.doesNotMatch(calls[2].prompt, /Update file|Fixture dependency/);
   assert.match(calls[2].prompt, /Expected 3/);
-  assert.match(calls[3].prompt, /previous findings/);
+  assert.match(calls[3].prompt, /verification round/);
   assert.match(calls[3].prompt, /\n-2\n[\s\S]*\n\+3/);
   assert.doesNotMatch(calls[3].prompt, /\n-0\n/);
   assert.equal(calls[2].session, calls[0].issuedSession);

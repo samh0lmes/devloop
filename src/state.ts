@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Project, Limits, StageModels } from './config.ts';
+import type { TrackedFinding } from './findings.ts';
 import { sendMacNotification, runNotice } from './notify.ts';
 import { tryLease } from './leases.ts';
 import { privateJSON, protectProject, redact } from './redact.ts';
@@ -22,6 +23,7 @@ export type Stage =
   | 'implement'
   | 'snapshot'
   | 'draft'
+  | 'precheck'
   | 'review'
   | 'checks'
   | 'teardown'
@@ -82,6 +84,16 @@ export interface Run {
   dependencies?: Dependency[];
   implementationDecisionCount?: number;
   remediating?: boolean;
+  // Why the implementer is running again; used to attribute usage and bound retries.
+  fixKind?: 'check' | 'review' | 'ci' | 'human';
+  checkFixes?: number;
+  precheck?: { head: string; results: Check[] };
+  findings?: TrackedFinding[];
+  findingsRound?: string;
+  // Blockers the latest verdict gave no disposition for, and the focused re-reviews spent on them.
+  unverified?: string[];
+  verificationRetries?: number;
+  verificationRetry?: boolean;
   remediationSession?: string;
   qaAgent?: boolean;
   qaAssessment?: { head: string; notes: string[]; findings: string[] };
@@ -391,7 +403,7 @@ export class Store {
   }
   completedReviews(
     r: Run,
-  ): { head: string; result: Review; round?: number; decisionCount?: number }[] {
+  ): { head: string; result: Review; round?: number; decisionCount?: number; retry?: boolean }[] {
     return this.db
       .prepare(
         "SELECT payload FROM events WHERE ticket=? AND stage='review' AND json_extract(payload,'$.event')='review' AND json_extract(payload,'$.base')=? ORDER BY n",
@@ -399,7 +411,11 @@ export class Store {
       .all(r.key, r.base ?? '')
       .map((row) => JSON.parse(String(row.payload)));
   }
-  stageResult<T>(r: Run, event: 'implementation_result' | 'review' | 'review_response' | 'checks', acrossResponses = false): T | undefined {
+  /** Review rounds used. A verification retry re-asks the same round, so it is not counted. */
+  reviewRounds(r: Run) {
+    return this.completedReviews(r).filter(({ retry }) => !retry).length;
+  }
+  stageResult<T>(r: Run, event: 'implementation_result' | 'review' | 'review_response' | 'checks' | 'precheck', acrossResponses = false): T | undefined {
     const row = this.db.prepare(`
       SELECT payload FROM events
       WHERE ticket=? AND stage=? AND json_extract(payload,'$.event')=?

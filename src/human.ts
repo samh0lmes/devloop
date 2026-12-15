@@ -33,6 +33,7 @@ export function recordResponse(
         'review',
         'snapshot',
         'draft',
+        'precheck',
         'checks',
         'publish',
         'ci',
@@ -50,6 +51,8 @@ export function recordResponse(
     head: r.head,
   };
   (r.decisions ??= []).push(entry);
+  r.verificationRetries = 0;
+  r.verificationRetry = false;
   if (r.status === 'awaiting_manual_qa') {
     r.manualFeedback = true;
     r.status = 'paused';
@@ -57,6 +60,10 @@ export function recordResponse(
   }
   if (requestEdits && r.stage !== 'implement') {
     r.remediating = !r.manualFeedback;
+    r.fixKind = 'human';
+    // The developer has given direction, so earlier automatic attempts no longer count against a finding.
+    for (const finding of r.findings ?? []) finding.attempts = 0;
+    r.checkFixes = 0;
     r.stage = 'implement';
     r.approval = undefined;
     r.verified = undefined;

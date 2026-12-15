@@ -48,7 +48,7 @@ test('a failed scenario remains actionable when the flow also reports a pass', (
 
 test('deferred QA stays blocked even when a flow claims it passed, and appears in the draft PR', () => {
   const run = {
-    id: 'fixture', base: 'base', head: 'approved', browserNeeded: true,
+    id: 'fixture', key: 'DEMO-1', base: 'base', head: 'approved', browserNeeded: true,
     ticket: { url: 'https://example.invalid/issue' },
     summary: { summary: 'Implemented independently', decisions: [], limitations: [] },
     review: { summary: 'Independently approved', findings: [], humanQA: [], browserScenarios: plan },

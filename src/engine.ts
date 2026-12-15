@@ -7,6 +7,8 @@ import {
   registerDependencies, repeatedDecisionError, reportsDeferredVerification,
 } from './decisions.ts';
 import { Store, type Stage, type Run, type Check } from './state.ts';
+import { blockerFeedback, countAttempts, exhausted, omittedBlockers, openBlockers, reconcile as reconcileFindings } from './findings.ts';
+import { turnKind } from './metrics.ts';
 import { setTimeout as wait } from 'node:timers/promises';
 type Actions = ReturnType<typeof actions>;
 const following: Partial<Record<Stage, Stage>> = {
@@ -15,8 +17,11 @@ const following: Partial<Record<Stage, Stage>> = {
   prepare: 'setup',
   implement: 'snapshot',
 };
-function fix(r: Run, feedback: string) {
+// A reviewer that skips an outstanding blocker is asked once more before a human is involved.
+const VERIFICATION_RETRIES = 1;
+function fix(r: Run, feedback: string, kind: NonNullable<Run['fixKind']>) {
   r.remediating = true;
+  r.fixKind = kind;
   r.feedback = feedback;
   r.approval = undefined;
   r.verified = undefined;
@@ -68,10 +73,31 @@ function reviewPrerequisites(review: Review) {
 }
 function applyReview(r: Run): Stage {
   const verdict = r.review!;
+  reconcileFindings(r, verdict, r.rounds); // No-op when this round was already folded in.
   const dependencies = registerDependencies(r, reviewPrerequisites(verdict));
   if (requestDecision(r, verdict.humanInput)) return 'review';
-  const blocking = verdict.findings.filter((finding) => finding.kind === 'blocking');
-  if (blocking.length) return fix(r, JSON.stringify(blocking));
+  const omitted = omittedBlockers(r);
+  if (omitted.length) {
+    // The reviewer failed to verify, which is not evidence the implementer failed: ask again, once, then a human.
+    if ((r.verificationRetries ?? 0) >= VERIFICATION_RETRIES)
+      throw new Human('The reviewer gave no disposition for ' + omitted.map(({ id, file }) => id + ' (' + file + ')').join(', ') +
+        ' after a focused retry. Resolve it by hand, or answer with direction to review again.');
+    r.verificationRetries = (r.verificationRetries ?? 0) + 1;
+    r.verificationRetry = true;
+    return 'review';
+  }
+  r.verificationRetries = 0;
+  const blockers = openBlockers(r);
+  if (blockers.length) {
+    const stuck = exhausted(r, r.limits.findingAttempts ?? 2);
+    if (stuck.length)
+      throw new Unresolved('Remediation did not resolve ' + stuck.map(({ id, file }) => id + ' (' + file + ')').join(', ') +
+        '. Give the implementer direction or resolve it by hand.');
+    // A remediation that cannot be re-reviewed only spends tokens, so stop here with the blockers visible.
+    if (r.rounds >= r.limits.reviews) throw new BudgetPause(r, 'reviews', r.rounds, r.limits.reviews);
+    countAttempts(blockers);
+    return fix(r, blockerFeedback(blockers), 'review');
+  }
   if (requestDependencyDecision(r, dependencies))
     return 'review';
   r.approval = r.head;
@@ -114,11 +140,30 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
     }
     case 'draft':
       r.pr = await a.draft();
-      return 'review';
+      return 'precheck';
+    case 'precheck': {
+      // Deterministic failures are fixed before a reviewer spends tokens rediscovering them.
+      const results = (r.precheck?.head === r.head && r.precheck?.results) || await a.precheck();
+      r.precheck = { head: r.head!, results };
+      db.save(r, 'precheck', { base: r.base, head: r.head, results });
+      const failed = results.filter((c) => c.exit !== null && c.exit !== 0);
+      if (!failed.length) {
+        r.checkFixes = 0;
+        return 'review';
+      }
+      const limit = r.limits.checkFixes ?? 3;
+      if ((r.checkFixes ?? 0) >= limit) {
+        r.checkFixes = 0;
+        r.precheck = undefined;
+        throw new Unresolved('Checks still fail after ' + limit + ' automatic fixes: ' + failed.map(({ name }) => name).join(', ') + '.');
+      }
+      r.checkFixes = (r.checkFixes ?? 0) + 1;
+      return fix(r, JSON.stringify(failed), 'check');
+    }
     case 'implement':
     case 'review': {
       const history = db.completedReviews(r);
-      r.rounds = (r.priorReviewRounds ?? 0) + history.length;
+      r.rounds = (r.priorReviewRounds ?? 0) + history.filter(({ retry }) => !retry).length;
       const decisionCount = r.decisions?.length ?? 0;
       const pendingReview = r.stage === 'review' ? db.stageResult<{
         result: Review; decisionCount: number;
@@ -142,7 +187,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           r, saved.decisionCount, r.summary?.dependencies ?? [], r.summary?.humanInput,
         ))) return afterImplementation(r);
       }
-      threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
+      const retry = r.stage === 'review' && !!r.verificationRetry;
+      if (!retry) threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
       threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
       try {
         if (r.stage === 'implement') await a.checkImplementationRunner();
@@ -153,15 +199,17 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         );
       }
       r.turns++;
-      if (r.stage === 'review') r.rounds++;
-      else r.implementationAttempt ??= r.turns;
-      threshold(r, db, 'reviews', r.rounds, r.limits.reviews, false);
+      if (r.stage === 'review') {
+        if (!retry) r.rounds++;
+      } else r.implementationAttempt ??= r.turns;
+      if (!retry) threshold(r, db, 'reviews', r.rounds, r.limits.reviews, false);
       threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, false);
       db.save(r, 'reserve_agent_turn', {
         turn: r.turns,
         round: r.rounds,
         attempt: r.stage === 'implement' ? r.implementationAttempt : r.turns,
         head: r.head,
+        kind: turnKind(r, history.length),
       });
       if (r.stage === 'implement') {
         r.approval = undefined;
@@ -189,7 +237,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       );
       if (resumed) r.checks = saved.results;
       else {
-        r.checks = await a.checks();
+        r.checks = await a.checks(r.precheck?.head === r.head ? r.precheck?.results : undefined);
         db.save(r, 'checks', {
           base: r.base,
           head: r.head,
@@ -200,7 +248,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       if (!r.checks.some(({ exit }) => exit !== null))
         throw new Human('No verification commands completed');
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
-      if (failed.length) return fix(r, JSON.stringify(failed));
+      if (failed.length) return fix(r, JSON.stringify(failed), 'check');
       r.verified = r.head;
       return 'publish';
     }
@@ -211,7 +259,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return 'ci';
     case 'ci': {
       const failure = await a.ci();
-      if (failure) return fix(r, failure);
+      if (failure) return fix(r, failure, 'ci');
       return 'teardown';
     }
     case 'teardown':
@@ -237,7 +285,16 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
 function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['completedReviews']>[number]): Stage {
   const verdict = r.review!;
   const decisionCount = r.decisions?.length ?? 0;
-  const next = applyReview(r);
+  const tracking = reconcileFindings(r, verdict, r.rounds);
+  const retry = !!r.verificationRetry;
+  r.verificationRetry = false;
+  let next: Stage = 'review';
+  let stop: unknown;
+  try {
+    next = applyReview(r);
+  } catch (error) {
+    stop = error; // Save the verdict first so a resume does not pay for the review again.
+  }
   if (!r.pendingInput && previous && ((previous.decisionCount ?? 0) === decisionCount ||
       canReuseDeferralCheckpoint(r, previous.decisionCount ?? 0, reviewPrerequisites(verdict)))) {
     const scenarios = verdict.browserScenarios ?? [];
@@ -247,8 +304,9 @@ function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['complete
   }
   if (!r.pendingInput) delete r.reviewThread;
   db.save(r, r.pendingInput ? 'review_response' : 'review', {
-    decisionCount, base: r.base, head: r.head, result: verdict, round: r.rounds,
+    decisionCount, base: r.base, head: r.head, result: verdict, round: r.rounds, tracking, ...(retry ? { retry: true } : {}),
   });
+  if (stop) throw stop;
   return next;
 }
 function afterImplementation(r: Run): Stage {
@@ -377,7 +435,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
       question: r.pendingInput,
     })) db.finishCancellation(r);
     else if (r.pr && r.head && r.publishedHead === r.head && !s.aborted) {
-      const rounds = (r.priorReviewRounds ?? 0) + db.completedReviews(r).length;
+      const rounds = (r.priorReviewRounds ?? 0) + db.reviewRounds(r);
       try {
         await a.refreshPR({ ...r, rounds });
       } catch (error) {

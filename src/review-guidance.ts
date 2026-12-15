@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { git, work } from './git.ts';
 import type { Run } from './state.ts';
 
@@ -19,11 +19,29 @@ async function readGuidanceFile(r: Run, path: string, s: AbortSignal) {
   return git(['show', r.base + ':' + path], s, work(r));
 }
 
-export async function guidance(r: Run, s: AbortSignal, kind: Kind) {
+const MAX_SCOPED_DIRS = 40;
+// Directory-specific files for the code a change touches: every ancestor directory of a changed file,
+// shallowest first so a deeper rule reads as the more specific one.
+export function scopedPaths(names: string[], changed: string[]) {
+  const dirs = new Set<string>();
+  for (const file of changed) {
+    for (let dir = dirname(file); ; dir = dirname(dir)) {
+      dirs.add(dir === '.' ? '' : dir);
+      if (dir === '.' || dir === '/') break;
+    }
+  }
+  const ordered = [...dirs].sort((a, b) => a.split('/').filter(Boolean).length - b.split('/').filter(Boolean).length || a.localeCompare(b))
+    .slice(0, MAX_SCOPED_DIRS);
+  return ordered.flatMap((dir) => names.map((name) => (dir ? dir + '/' + name : name)));
+}
+
+export async function guidance(r: Run, s: AbortSignal, kind: Kind, changed: string[] = []) {
   const config = kind === 'review' ? r.p.review : r.p.implementation;
   const parts: string[] = [];
   let total = 0;
-  for (const path of [auto[kind], ...(config?.files ?? [])]) {
+  const listed = [auto[kind], ...(config?.files ?? [])];
+  const scoped = scopedPaths(config?.scoped ?? [], changed).filter((path) => !listed.includes(path));
+  for (const path of [...listed, ...scoped]) {
     let text: string;
     try {
       text = await readGuidanceFile(r, path, s);
@@ -43,4 +61,4 @@ export async function guidance(r: Run, s: AbortSignal, kind: Kind) {
     extra,
   ].filter(Boolean).join('\n\n');
 }
-export const reviewGuidance = (r: Run, s: AbortSignal) => guidance(r, s, 'review');
+export const reviewGuidance = (r: Run, s: AbortSignal, changed: string[] = []) => guidance(r, s, 'review', changed);
