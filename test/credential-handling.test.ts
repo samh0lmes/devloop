@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { configSchema, example, loginCredential, missingLoginMessage, resolveModels } from '../src/config.ts';
 import { browserRedactor } from '../src/actions.ts';
 import { Store, newRun } from '../src/state.ts';
+import { signIn } from '../src/external-browser.ts';
+import { Infrastructure } from '../src/contract.ts';
+import { chromeInstalled, form, loginServer } from './login-server.ts';
 
 const login = { email: 'DEVLOOP_TEST_EMAIL', password: 'DEVLOOP_TEST_PASSWORD' };
 
@@ -22,7 +25,7 @@ function home(password?: string) {
 function run(dir: string, password: string) {
   const cfg = configSchema.parse(structuredClone(example));
   const p = cfg.projects.demo;
-  p.browser = { ...p.browser!, external: { url: 'https://app-{pr}.example.test', ready: { checkRun: 'x', path: '/up', timeoutSeconds: 60 }, prepare: [], login: { ...login, defaults: { email: 'qa@example.com', password } } } };
+  p.browser = { ...p.browser!, external: { url: 'https://app-{pr}.example.test', ready: { checkRun: 'x', path: '/up', timeoutSeconds: 60 }, prepare: [], login: { ...login, form, defaults: { email: 'qa@example.com', password } } } };
   return newRun(dir, 'demo', 'DEMO-9', p, resolveModels(cfg, p, {}), cfg.limits);
 }
 
@@ -94,4 +97,30 @@ test('opening a store scrubs snapshots saved with login values and keeps the his
   db.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   for (const file of ['state.sqlite', 'state.sqlite-wal'])
     try { assert.ok(!readFileSync(join(dir, 'demo', file)).includes('SENTINEL-legacy-pw'), file); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+});
+
+test('sign-in saves a private session for the agent and keeps the password to itself', { skip: !chromeInstalled && 'Google Chrome is not installed' }, async (t) => {
+  const site = await loginServer({ email: 'qa@example.com', password: 'SENTINEL-site-pw' }, 'SESSION-value-1f9e');
+  t.after(() => site.close());
+  const { dir } = home('SENTINEL-site-pw');
+  t.after(() => { delete process.env.DEVLOOP_HOME; });
+  const r = run(dir, 'SENTINEL-site-pw');
+  const file = join(dir, 'session.json');
+  await signIn(r, r.p.browser!.external!.login!, site.origin, site.origin, file, (v) => v, AbortSignal.timeout(60000));
+  const saved = readFileSync(file, 'utf8');
+  assert.match(saved, /SESSION-value-1f9e/);
+  assert.doesNotMatch(saved, /SENTINEL-site-pw/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test('a rejected sign-in fails with an actionable message that holds no credential', { skip: !chromeInstalled && 'Google Chrome is not installed' }, async (t) => {
+  const site = await loginServer({ email: 'qa@example.com', password: 'SENTINEL-site-pw' }, 'SESSION-value-1f9e');
+  t.after(() => site.close());
+  const { dir } = home('SENTINEL-wrong-pw');
+  t.after(() => { delete process.env.DEVLOOP_HOME; });
+  const r = run(dir, 'SENTINEL-wrong-pw');
+  await assert.rejects(
+    signIn(r, r.p.browser!.external!.login!, site.origin, site.origin, join(dir, 'session.json'), browserRedactor(r.p, 'demo'), AbortSignal.timeout(90000)),
+    (error: Error) => error instanceof Infrastructure && /did not accept the credentials/.test(error.message) && /browser\.external\.login\.form/.test(error.message) && !/SENTINEL|qa@example/.test(error.message),
+  );
 });

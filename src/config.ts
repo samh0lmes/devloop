@@ -162,17 +162,26 @@ export const projectSchema = z.strictObject({
       // Drive a deployed environment (for example a PR preview) with an agent instead of
       // starting the app locally. Use `start: []` and `flows: []` with this.
       external: z.strictObject({
-        url: z.string().regex(/^https:\/\/[^\s]+$/, 'use an https URL; {pr}, {branch}, {head} and {ticket} are substituted'),
+        url: z.string().regex(/^(?:https:\/\/|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$))[^\s]*$/, 'use an https URL (http only for localhost); {pr}, {branch}, {head} and {ticket} are substituted'),
         ready: z.strictObject({
           checkRun: z.string().min(1).optional(),
           path: z.string().regex(/^\/[^\s]*$/).default('/'),
           timeoutSeconds: z.int().min(30).max(3600).default(900),
         }).default({ path: '/', timeoutSeconds: 900 }),
         prepare: z.array(argv).default([]),
-        // Names of environment variables holding a throwaway test account.
+        // Names of environment variables holding a throwaway test account. Devloop signs in
+        // itself with `form` and gives the agent only the resulting browser session, never the password.
         login: z.strictObject({
           email: envKey,
           password: envKey,
+          form: z.strictObject({
+            path: z.string().regex(/^\/[^\s]*$/),
+            emailSelector: z.string().min(1),
+            passwordSelector: z.string().min(1),
+            submitSelector: z.string().min(1),
+            // Sign-in succeeded once the path no longer matches this expression.
+            signInPath: z.string().min(1).default('sign_in'),
+          }),
           // Used when the named variable is unset, for shared lower-environment test accounts.
           defaults: z.strictObject({ email: z.string().min(1).optional(), password: z.string().min(1).optional() }).optional(),
         }).optional(),
