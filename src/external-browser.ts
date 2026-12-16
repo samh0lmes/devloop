@@ -1,5 +1,5 @@
 import { liveLoginForm, loginCredential, missingLoginMessage } from './config.ts';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -173,6 +173,8 @@ export async function runExternalBrowser(
         report = { status: 'blocked', observed: 'The browser agent did not finish: ' + redact((error as Error).message).slice(0, 200) };
       }
       rmSync(stateFile, { force: true });
+      // Playwright MCP resolves a screenshot `filename` against its cwd (the scratch dir), not --output-dir.
+      if (existsSync(join(scratch, file))) renameSync(join(scratch, file), join(screenshots, file));
       lines.push('DEVLOOP_QA ' + JSON.stringify({ id: scenario.id, status: report.status, observed: redact(report.observed) }));
       if (existsSync(join(screenshots, file)))
         lines.push('DEVLOOP_SCREENSHOT ' + JSON.stringify({ scenario: scenario.id, label: 'Browser QA: ' + scenario.id.slice(0, 80), file, sanitized: true }));
