@@ -25,7 +25,7 @@ import {
 } from './config.ts';
 import { Store, newRun } from './state.ts';
 import { recordResponse } from './human.ts';
-import { recoverRepeatedDeferral } from './decisions.ts';
+import { answerVerification, recoverRepeatedDeferral } from './decisions.ts';
 import { Human, Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
 import { rebaseRun } from './rebase.ts';
@@ -44,11 +44,12 @@ import { privateJSON, protectProject, redact } from './redact.ts';
 import { handoff } from './github.ts';
 import { publishScreenshots } from './qa-artifacts.ts';
 import { saveFeedbackImage } from './feedback-image.ts';
-import { interactiveAgent, openEditor, openTerminal, startWorkspace, stopWorkspace, workspacePath, workspaceSession } from './workspace.ts';
+import { interactiveAgent, openEditor, openTerminal, startWorkspace, stopWorkspace, workspacePath, workspaceAgentActive, workspaceSession } from './workspace.ts';
 process.umask(0o077);
 const usage = `devloop init [--project NAME]
 devloop ui [--port PORT] [--foreground]
 devloop pause TICKET
+devloop complete TICKET --confirm [--project NAME]
 devloop approve TICKET [--project NAME]
 devloop skip-browser-qa TICKET [--project NAME]
 devloop browser-qa TICKET [--revision SHA] [--project NAME]
@@ -135,6 +136,7 @@ async function main() {
       'qa-effort': { type: 'string' },
       'scripted-qa': { type: 'boolean' },
       base: { type: 'string' },
+      answer: { type: 'string' },
       confirm: { type: 'boolean' },
       'defer-verification': { type: 'boolean' },
       stage: { type: 'string' },
@@ -177,7 +179,7 @@ async function main() {
   if (
     (cmd === 'respond' ? rest.length !== 1 : rest.length !== 0) ||
     ![
-      'approve', 'skip-browser-qa', 'workspace-start', 'workspace-stop', 'workspace-restart',
+      'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'workspace-start', 'workspace-stop', 'workspace-restart',
       'open-editor', 'open-terminal', 'resume-agent', 'workspace-agent',
       'init',
       'budget',
@@ -209,7 +211,7 @@ async function main() {
   if (v['feedback-image'] && !(cmd === 'respond' && v.resume && v.stage === 'implement'))
     throw Error('Attach images only when resuming from manual QA feedback.');
   if (v.resume && cmd !== 'respond') throw Error('--resume requires respond');
-  if (v.confirm && !['delete', 'publish-screenshots'].includes(cmd)) throw Error('--confirm requires delete or publish-screenshots');
+  if (v.confirm && !['complete', 'delete', 'publish-screenshots'].includes(cmd)) throw Error('--confirm requires complete, delete or publish-screenshots');
   if (cmd === 'respond' && v.stage && v.stage !== 'implement')
     throw Error(
       'respond supports only --stage implement for explicitly requested edits',
@@ -486,6 +488,28 @@ async function main() {
       assertRunPaths(db.path, r);
       if (v['if-version'] && controlVersion(r) !== v['if-version'])
         throw Error('Run changed. Refresh and try again.');
+      if (r.status === 'completed' && !['workspace-start', 'workspace-restart', 'workspace-stop', 'open-editor', 'open-terminal'].includes(cmd))
+        throw Error('This run was marked complete.');
+      if (cmd === 'answer-verification') {
+        const match = /^([a-f0-9]{64}):(yes|no)$/.exec(v.answer ?? '');
+        if (!v['if-version'] || !match || db.cancelled(key) || workspaceAgentActive(r))
+          throw Error('Use the current dashboard question to record this answer.');
+        answerVerification(r, match[1], match[2] === 'yes');
+        db.save(r, 'verification_answer', { head: r.head, answer: v.answer });
+        console.log('Answer saved. No checks or agents were started.');
+        return;
+      }
+      if (cmd === 'complete') {
+        if (!v.confirm) throw Error('Marking a run complete requires --confirm.');
+        if (db.cancelled(key) || r.pendingInput || r.pendingReviews || r.inflight || workspaceAgentActive(r) ||
+            !((r.status === 'awaiting_manual_qa' && r.stage === 'handoff') || (r.status === 'done' && r.pr)))
+          throw Error('Only idle runs ready for human review can be marked complete.');
+        r.status = 'completed';
+        r.stage = 'done';
+        db.save(r, 'completed', { head: r.head });
+        console.log(key + ' marked complete. QA and PR status are unchanged.');
+        return;
+      }
       if (['resume', 'retry', 'address-reviews', 'resume-agent', 'workspace-agent'].includes(cmd) || (cmd === 'respond' && v.resume))
         checkProviderAccess(p, r.models);
       if (cmd === 'publish-screenshots') {
@@ -684,6 +708,7 @@ async function main() {
             key +
             ' "..." --resume',
         );
+      if (cmd === 'resume' && r.reviewAfterSetup) await clean(r, AbortSignal.timeout(20000));
       if (cmd === 'resume' || cmd === 'retry') {
         if (['done', 'cancelled'].includes(r.status))
           throw Error('Run is already ' + r.status);

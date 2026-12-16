@@ -5,7 +5,7 @@ import { awaitInput } from './human.ts';
 import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
 import {
   canReuseDeferralCheckpoint, isDeferredQuestion, priorDecision, recoverRepeatedDeferral,
-  registerDependencies, repeatedDecisionError, reportsDeferredVerification,
+  registerDependencies, repeatedDependency, repeatedDecisionError, reportsDeferredVerification,
 } from './decisions.ts';
 import { Store, type Stage, type Run, type Check } from './state.ts';
 import { blockerFeedback, countAttempts, exhausted, omittedBlockers, openBlockers, reconcile as reconcileFindings } from './findings.ts';
@@ -123,7 +123,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           r.stage = 'implement';
           r.implementationAttempt = undefined;
           db.save(r, 'completed_stage', { previous: 'implement', head: r.head });
-          throw new OrchestrationError('The agent repeated a deferred dependency and produced no new revision. Inspect the saved decision and worktree before retrying.');
+          throw new OrchestrationError(repeatedDependency);
         }
         r.stage = 'implement';
         r.implementationAttempt = undefined;
@@ -350,6 +350,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
     r.pendingInput ||
     r.status === 'awaiting_human_input' ||
     r.status === 'awaiting_manual_qa' ||
+    r.status === 'completed' ||
     r.status === 'done' ||
     r.status === 'cancelled' ||
     r.status === 'blocked'

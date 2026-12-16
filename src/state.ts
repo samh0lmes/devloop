@@ -76,6 +76,7 @@ export interface Run {
   pendingInput?: HumanQuestion & { stage: Stage; head?: string };
   decisions?: {
     question?: Run['pendingInput'];
+    verification?: { id: string; yes: boolean };
     response: string;
     resolution?: 'answered' | 'defer-verification';
     at: string;
@@ -107,6 +108,7 @@ export interface Run {
     | 'running'
     | 'paused'
     | 'blocked'
+    | 'completed'
     | 'cancelled'
     | 'done';
   started: number;
@@ -323,7 +325,7 @@ export class Store {
   }
   cancel(key: string, id?: string) {
     return this.db.prepare(
-      "UPDATE runs SET cancel=1 WHERE ticket=? AND json_extract(data,'$.status')<>'done' AND (? IS NULL OR json_extract(data,'$.id')=?)",
+      "UPDATE runs SET cancel=1 WHERE ticket=? AND json_extract(data,'$.status') NOT IN ('done','completed') AND (? IS NULL OR json_extract(data,'$.id')=?)",
     ).run(key, id ?? null, id ?? null).changes > 0;
   }
   delete(r: Run) {

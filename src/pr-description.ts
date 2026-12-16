@@ -60,6 +60,7 @@ function nextStep(r: Run) {
   const required = browserRequired(r);
   const ci = r.ci?.head === r.head ? r.ci : undefined;
   if (r.pendingInput) return 'Resolve the pending decision in DevLoop.';
+  if (r.status === 'completed') return 'Devloop work is complete. Handle remaining checks and review outside Devloop.';
   if (r.status === 'done') return 'Review the PR for merge.';
   if (ci?.conclusion === 'failure') return 'Diagnose the failed GitHub Actions workflow and rerun it.';
   if (evidence?.attempted && !browserPassed) return 'Inspect the browser QA results and rerun the affected scenarios on this revision.';

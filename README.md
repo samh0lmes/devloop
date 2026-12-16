@@ -369,6 +369,8 @@ publisher credentials in the local credential store.
 
 ## Workspaces and manual QA
 
+Choose **Mark complete** under **Ready for human review** to move a run to **Finished runs** permanently. This stops automatic review handling for the run, keeps its history and worktree, and leaves QA results and the GitHub PR unchanged. Any running development environment stays up. The CLI equivalent is `devloop complete TICKET --confirm`.
+
 Click a run card to open its workspace. Open its exact worktree in VS Code
 or a terminal, copy the path, or open its PR. **Resume Agent** opens a native
 Codex or Claude Code CLI session with the saved conversation when the local
@@ -458,6 +460,8 @@ devloop delete DEMO-123 --confirm --project demo
 If required browser QA is blocked or the worker times out, the run stays at
 `checks` with its existing code review. Fix the browser environment and retry
 that stage to run fresh verification on the same revision before GitHub Actions.
+If an agent repeats a verification dependency without changing the draft, the dashboard asks about each prerequisite separately. Choose **Yes** for a condition you verified on that revision or **Not yet** to keep it open. Once all are confirmed, choose **Resume** to return to independent review. Answers are human reports. They do not count as automated passes or approve a PR.
+
 If a review identifies acceptance criteria that require unavailable tools, choose **Defer unavailable checks** on the blocked draft and confirm the listed criteria. From the CLI, use `devloop retry TICKET --stage checks --defer-verification --revision FULL_SHA` (use `--stage implement` for an older run blocked on the generated verification mapping finding). A free-text response cannot authorize this action. Devloop retries configured checks, reports the deferred criteria as unverified in the PR and waits for manual QA on that revision. Run the missing checks separately before approving. This cannot waive failed checks, browser scenarios, implementation dependencies, or code review findings.
 
 To finish a blocked run without browser QA, use **Skip browser QA** in the dashboard or `devloop skip-browser-qa TICKET`, then retry the current stage. The PR says browser QA was skipped and nothing was verified in a browser, and criteria that depended on it move to the manual checklist.

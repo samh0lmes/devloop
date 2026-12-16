@@ -1,3 +1,4 @@
+import { repeatedDependency } from '../src/decisions.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -602,6 +603,82 @@ test('manual QA card opens workspace details and submits scoped feedback', {
       { action: 'respond', ticket: r.key, response: 'Show the loan date.', edits: true, resume: true });
   } finally {
     await browser.close();
+    await f.close();
+  }
+});
+
+test('completion clears review without approval, publication or losing deferred checks', async () => {
+  const f = await fixture();
+  try {
+    const r = f.r;
+    delete r.pendingInput;
+    r.status = 'blocked';
+    r.pr = 'https://github.com/example-org/example-app/pull/42';
+    f.db.save(r, 'blocked');
+    const complete = async (confirmed: boolean) => {
+      const run = (await f.list()).find((item: { ticket: string }) => item.ticket === r.key);
+      return f.post({ project: r.project, ticket: r.key, action: 'complete', version: run.version, confirmed });
+    };
+    assert.equal((await complete(true)).status, 400);
+    r.status = 'awaiting_manual_qa';
+    r.stage = 'handoff';
+    r.verificationDeferral = { head: r.head!, criteria: ['access'], at: new Date().toISOString(), checksCompleted: true };
+    f.db.save(r, 'awaiting_manual_qa');
+    assert.equal((await complete(false)).status, 400);
+    const result = await complete(true);
+    assert.equal(result.status, 200, await result.text());
+    const saved = f.db.load(r.key)!;
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.stage, 'done');
+    assert.equal(saved.manualApproval, undefined);
+    assert.equal(saved.verified, undefined);
+    assert.equal(saved.pr, r.pr);
+    assert.deepEqual(saved.verificationDeferral, r.verificationDeferral);
+    assert.equal(f.db.cancel(r.key), false);
+    assert.equal((await complete(true)).status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a repeated verification dependency gets separate revision-bound answers before re-review', async () => {
+  const f = await fixture();
+  try {
+    const r = f.r;
+    delete r.pendingInput;
+    r.status = 'blocked';
+    r.stage = 'implement';
+    r.publishedHead = r.head;
+    r.reason = repeatedDependency;
+    r.dependencies = [
+      { key: 'history', scope: 'verification', description: 'The backfill finished in every environment.', checks: [], blocksProgress: false, verificationMode: 'deferred' },
+      { key: 'suite', scope: 'verification', description: 'RSpec unavailable.', checks: ['check:spec/report_spec.rb'], blocksProgress: false, verificationMode: 'runner' },
+    ];
+    f.db.save(r, 'blocked');
+    const current = async () => (await f.list()).find((item: { ticket: string }) => item.ticket === r.key);
+    const first = await current();
+    const [backfill, suite] = first.verificationQuestions;
+    assert.match(backfill.question, /backfill/);
+    assert.match(suite.question, /RSpec/);
+    assert.deepEqual(suite.checks, ['spec/report_spec.rb']);
+    const answer = (version: string, id: string, value: string) => f.post({
+      action: 'answer-verification', project: r.project, ticket: r.key, version, answer: id + ':' + value,
+    });
+    assert.equal((await answer(first.version, backfill.id, 'yes')).status, 200);
+    assert.equal((await answer(first.version, suite.id, 'yes')).status, 400);
+    assert.equal((await answer((await current()).version, suite.id, 'no')).status, 200);
+    const partial = await current();
+    assert.equal(partial.status, 'blocked');
+    assert.deepEqual(partial.verificationQuestions.map((q: { answer: boolean }) => q.answer), [true, false]);
+    assert.equal((await answer(partial.version, suite.id, 'yes')).status, 200);
+    const saved = f.db.load(r.key)!;
+    assert.equal(saved.status, 'paused');
+    assert.equal(saved.stage, 'setup');
+    assert.equal(saved.reviewAfterSetup, true);
+    assert.equal(saved.approval, undefined);
+    assert.equal(saved.verified, undefined);
+    assert.equal(saved.turns, r.turns);
+  } finally {
     await f.close();
   }
 });
