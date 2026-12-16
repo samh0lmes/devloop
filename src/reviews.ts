@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { runAgent } from './agent.ts';
 import { Human } from './contract.ts';
-import { checkRepo, ghEnv, git, remoteArgs, work } from './git.ts';
+import { checkRepo, commitArgs, ghEnv, git, remoteArgs, work } from './git.ts';
 import { gh, identity } from './github.ts';
 import { runHostCheck, type HostCheck } from './host-check.ts';
 import { redact } from './redact.ts';
@@ -116,7 +116,7 @@ export async function addressReviews(r: Run, db: Store, s: AbortSignal, sign?: s
   await git(['add', '-A', '--', '.'], s, cwd);
   if (await git(['diff', '--cached', '--name-only'], s, cwd)) {
     const subject = result.commitMessage.replace(/\s+/g, ' ').trim() || 'Address review feedback for ' + r.key;
-    await git(['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost', 'commit', '-m', subject,
+    await git([...commitArgs(r.p), 'commit', '-m', subject,
       '-m', 'Devloop-Review-Fix: ' + r.id], s, cwd);
     pushed = await git(['rev-parse', 'HEAD'], s, cwd);
     await git([...remoteArgs, 'push', origin, pushed + ':' + ref], s, cwd, ghEnv(r));
@@ -144,7 +144,7 @@ export async function addressReviews(r: Run, db: Store, s: AbortSignal, sign?: s
     })).value);
     await git(['add', '-A', '--', '.'], s, cwd);
     if (!(await git(['diff', '--cached', '--name-only'], s, cwd))) break;
-    await git(['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost', 'commit', '-m',
+    await git([...commitArgs(r.p), 'commit', '-m',
       fix.commitMessage.replace(/\s+/g, ' ').trim() || 'Fix failing checks for ' + r.key, '-m', 'Devloop-Review-Fix: ' + r.id], s, cwd);
     pushed = await git(['rev-parse', 'HEAD'], s, cwd);
     await git([...remoteArgs, 'push', origin, pushed + ':' + ref], s, cwd, ghEnv(r));

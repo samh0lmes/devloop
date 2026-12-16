@@ -220,6 +220,12 @@ export const projectSchema = z.strictObject({
   review: guidance.optional(),
   implementation: guidance.optional(),
   reviewSignature: z.string().max(200).optional(),
+  // Commit identity and GPG signing for Devloop's commits; omit to keep the unsigned Devloop identity.
+  commitSigning: z.strictObject({
+    name: z.string().min(1),
+    email: z.string().min(1),
+    signingKey: z.string().min(1),
+  }).optional(),
   development: z.strictObject({
     port: z.int().min(1024).max(65535),
     readyPath: z.string().regex(/^\/(?!\/)[^?#]*$/).default('/'),
