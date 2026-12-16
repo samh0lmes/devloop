@@ -605,3 +605,37 @@ test('manual QA card opens workspace details and submits scoped feedback', {
     await f.close();
   }
 });
+
+test('completion clears review without approval, publication or losing deferred checks', async () => {
+  const f = await fixture();
+  try {
+    const r = f.r;
+    delete r.pendingInput;
+    r.status = 'blocked';
+    r.pr = 'https://github.com/example-org/example-app/pull/42';
+    f.db.save(r, 'blocked');
+    const complete = async (confirmed: boolean) => {
+      const run = (await f.list()).find((item: { ticket: string }) => item.ticket === r.key);
+      return f.post({ project: r.project, ticket: r.key, action: 'complete', version: run.version, confirmed });
+    };
+    assert.equal((await complete(true)).status, 400);
+    r.status = 'awaiting_manual_qa';
+    r.stage = 'handoff';
+    r.verificationDeferral = { head: r.head!, criteria: ['access'], at: new Date().toISOString(), checksCompleted: true };
+    f.db.save(r, 'awaiting_manual_qa');
+    assert.equal((await complete(false)).status, 400);
+    const result = await complete(true);
+    assert.equal(result.status, 200, await result.text());
+    const saved = f.db.load(r.key)!;
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.stage, 'done');
+    assert.equal(saved.manualApproval, undefined);
+    assert.equal(saved.verified, undefined);
+    assert.equal(saved.pr, r.pr);
+    assert.deepEqual(saved.verificationDeferral, r.verificationDeferral);
+    assert.equal(f.db.cancel(r.key), false);
+    assert.equal((await complete(true)).status, 400);
+  } finally {
+    await f.close();
+  }
+});

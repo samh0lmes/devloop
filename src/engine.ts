@@ -350,6 +350,7 @@ export async function execute(r: Run, a: Actions, db: Store, s: AbortSignal) {
     r.pendingInput ||
     r.status === 'awaiting_human_input' ||
     r.status === 'awaiting_manual_qa' ||
+    r.status === 'completed' ||
     r.status === 'done' ||
     r.status === 'cancelled' ||
     r.status === 'blocked'

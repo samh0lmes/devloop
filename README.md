@@ -369,6 +369,8 @@ publisher credentials in the local credential store.
 
 ## Workspaces and manual QA
 
+Choose **Mark complete** under **Ready for human review** to move a run to **Finished runs** permanently. This stops automatic review handling for the run, keeps its history and worktree, and leaves QA results and the GitHub PR unchanged. Any running development environment stays up. The CLI equivalent is `devloop complete TICKET --confirm`.
+
 Click a run card to open its workspace. Open its exact worktree in VS Code
 or a terminal, copy the path, or open its PR. **Resume Agent** opens a native
 Codex or Claude Code CLI session with the saved conversation when the local

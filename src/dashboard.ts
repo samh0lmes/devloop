@@ -41,7 +41,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
+  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -418,6 +418,10 @@ export function dashboardServer(root: string) {
         if (!r || b.version !== controlVersion(r))
           throw Error('Run changed. Refresh and try again.');
         args.push('--if-version', b.version);
+        if (b.action === 'complete') {
+          if (!b.confirmed) throw Error('Confirm completion before continuing.');
+          args.push('--confirm');
+        }
         if (b.action === 'delete') {
           if (!b.confirmed) throw Error('Confirm deletion before continuing.');
           args.push('--confirm');

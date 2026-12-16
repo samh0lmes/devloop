@@ -151,7 +151,7 @@ function progress(r) {
     d.append(
       el(
         'span',
-        r.status === 'done' || i < index
+        ['done', 'completed'].includes(r.status) || i < index
           ? 'past'
           : i === index
             ? 'current'
@@ -245,6 +245,7 @@ function badge(r) {
   return (
     {
       running: currentActivity(r),
+      completed: 'Completed',
       done: r.manualApproval ? 'Approved' : r.pr ? 'PR ready' : 'Completed',
       ready: 'Ready',
       paused: 'Paused',
@@ -346,11 +347,16 @@ function buildCard(r) {
   );
   const metadata = [r.branch, r.pr && ('PR #' + r.pr.split('/').at(-1)), r.environment && ('App ' + r.environment.toLowerCase())].filter(Boolean);
   if (metadata.length) d.append(el('p', 'muted workspace-meta', metadata.join(' · ')));
+  const complete = () => button('Mark complete', () => {
+    if (confirm('Move ' + r.ticket + ' to Finished runs and stop automatic reviews? This ends Devloop work permanently. QA and the PR stay unchanged.'))
+      control(r, 'complete', { confirmed: true });
+  });
   if (r.status === 'awaiting_manual_qa') {
     const row = el('div', 'actions');
     row.append(button('Review workspace', () => details(r), 'primary'));
     const pr = renderPR(r);
     if (pr) row.append(pr);
+    row.append(complete());
     d.append(row);
   } else if (attention) {
     const q = r.question;
@@ -452,6 +458,7 @@ function buildCard(r) {
       link = renderPR(r);
     if (link) controls.append(link);
     controls.append(button('Run details', () => details(r)));
+    if (r.status === 'done' && r.pr) controls.append(complete());
     footer.append(controls);
     d.append(footer);
   }
@@ -897,7 +904,7 @@ function workspaceSections(r, data) {
     () => control(r, 'open-editor'));
   add('Open Terminal', w.editable && w.terminal, w.editable ? 'Install a supported terminal application.' : whyReadOnly,
     () => control(r, 'open-terminal'));
-  add('Resume Agent', w.editable && w.terminal && w.session,
+  if (r.status !== 'completed') add('Resume Agent', w.editable && w.terminal && w.session,
     !w.editable ? whyReadOnly : !w.session ? 'The implementation session is unavailable in the current CLI profile.' : 'Install a supported terminal application.',
     () => confirm('Interactive resume uses native CLI permissions, hooks and tools. Headless restrictions do not apply. Continue?') && control(r, 'resume-agent'));
   add('Copy Worktree Path', !!w.path, whyReadOnly, async () => {
@@ -1055,7 +1062,7 @@ async function details(input) {
         if (confirm('Finish ' + r.ticket + ' without browser QA? The PR will say browser QA was skipped. Then retry the current stage.'))
           control(r, 'skip-browser-qa', {}, true);
       }));
-    if (!['cancelled', 'done'].includes(r.status))
+    if (!['cancelled', 'done', 'completed'].includes(r.status))
       controls.append(
         button(
           'Cancel run',
