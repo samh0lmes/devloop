@@ -40,8 +40,14 @@ Use devloop init only if my private config does not exist. Preserve all
 existing projects and run history in $DEVLOOP_HOME or ~/.devloop. Configure
 the repository, expected GitHub account, verification commands, and the
 Linear workspace and prefixes if I want ticket runs. Keep the agent’s CLI
-model defaults unless I choose overrides. Keep browser QA scripted unless
-I choose a separate QA agent.
+model defaults unless I choose overrides. For scripted browser QA, explain that
+Claude Code is optional and keep the flow scripted unless I request a QA agent.
+
+If my project uses external browser QA, explain that it currently requires
+Claude Code even if Codex handles implementation and review. Verify that
+Claude Code is installed and signed in, and set models.qa.provider to claude.
+If Claude Code is unavailable, report external browser QA as Blocked and
+explain how to install Claude Code or sign in with claude auth login.
 
 Before starting my first run, report this checklist as Verified, Blocked,
 or Not used. For a blocker, name the next step and who can resolve it.
