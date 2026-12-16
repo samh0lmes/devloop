@@ -798,3 +798,34 @@ test('manual QA feedback can run while a second ticket keeps its own execution c
   }
   assert.equal(second.r.status, 'awaiting_manual_qa');
 });
+
+test('commits adopted from the pull request branch are reviewed and tested before CI and handoff', async (t) => {
+  const f = fixture(t);
+  let adopted = false;
+  f.a.publish = async () => {
+    f.calls.push('publish');
+    if (!adopted) {
+      adopted = true;
+      f.r.head = 'adopted';
+      f.r.approval = undefined;
+      f.r.verified = undefined;
+    }
+    return 'https://example.invalid/pr/1';
+  };
+  await f.run();
+  assert.deepEqual(f.calls.filter((call) => ['review', 'checks', 'publish', 'handoff'].includes(call)),
+    ['review', 'checks', 'publish', 'review', 'checks', 'publish', 'handoff']);
+  assert.equal(f.r.approval, 'adopted');
+  assert.equal(f.r.verified, 'adopted');
+});
+
+test('a run blocked at handoff on an unreviewed head resumes through review', async (t) => {
+  const f = fixture(t);
+  f.r.stage = 'handoff';
+  f.r.head = 'moved';
+  f.r.pr = 'https://example.invalid/pr/1';
+  f.r.approval = 'old';
+  f.r.verified = 'old';
+  await f.run();
+  assert.ok(f.calls.indexOf('review') >= 0 && f.calls.indexOf('review') < f.calls.indexOf('handoff'));
+});
