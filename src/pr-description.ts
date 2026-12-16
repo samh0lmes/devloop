@@ -190,7 +190,7 @@ function sections(r: Run, earlyDraft: boolean) {
     : line(r.ticket?.title ?? r.key));
 
   const environment = environmentLink(r);
-  const environmentLine = environment ? 'Test environment: [Blinc environment](' + environment + ')' : undefined;
+  const environmentLine = environment ? 'Test environment: [Preview environment](' + environment + ')' : undefined;
   if (earlyDraft) {
     put('testing', [environmentLine, 'Draft revision `' + line(r.head ?? '') + '`. Independent review and verification are pending.']
       .filter(Boolean).join('\n\n'));
