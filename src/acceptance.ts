@@ -1,6 +1,7 @@
 import { browserQA } from './browser-evidence.ts';
 import type { ReviewedCriterion, ReviewFinding } from './contract.ts';
 import { isDeepStrictEqual } from 'node:util';
+import { deferredChecks, verificationId } from './decisions.ts';
 import { openBlockers } from './findings.ts';
 import type { Run, Store } from './state.ts';
 
@@ -16,6 +17,37 @@ function functionalCriterion({ publishedScreenshot, outcome }: Pick<ReviewedCrit
 function unavailable(r: Run, criterion: ReviewedCriterion) {
   return !!criterion.gap && criterion.verification.every(ref =>
     ref.kind === 'check' && !r.p.checks.some(check => check.name === ref.name));
+}
+
+// Only the review immediately following the answers may carry them into a draft handoff.
+// Matching a gap never supplies automated evidence or authorizes publishing a ready PR.
+function reportedGaps(r: Run) {
+  if (!r.head || !r.pr || r.head !== r.publishedHead || r.approval !== r.head ||
+      !r.decisions?.length || r.pendingInput || r.pendingReviews || openBlockers(r).length ||
+      r.dependencies?.some(d => d.scope === 'implementation' && d.blocksProgress)) return [];
+  const dependencies = deferredChecks(r);
+  const names = new Set<string>();
+  for (const d of dependencies) {
+    const id = verificationId(r, r.rounds - 1, d);
+    if (!r.decisions.findLast(entry => entry.head === r.head && entry.verification?.id === id)?.verification?.yes)
+      return [];
+    if (d.verificationMode !== 'runner' || !d.checks.length || !d.checks.every(c => c.startsWith('check:'))) continue;
+    names.add(d.key);
+    for (const check of d.checks) names.add(check.slice(6));
+  }
+  return (r.review?.acceptanceCriteria ?? []).filter(c => functionalCriterion(c) && c.gap &&
+    c.verification.every(ref => ref.kind === 'check') &&
+    c.gap.split(/[^a-zA-Z0-9_./-]+/).some(token => names.has(token.replace(/[.]+$/, '')))).map(c => c.id);
+}
+
+export function retainHumanReports(r: Run) {
+  if (r.verificationDeferral?.head === r.head) return;
+  const criteria = reportedGaps(r);
+  if (!criteria.length || !r.head) return;
+  r.verificationDeferral = { head: r.head, criteria, at: new Date().toISOString(), humanReported: true };
+  r.p = { ...r.p, manualQA: true };
+  delete r.manualApproval;
+  delete r.verified;
 }
 
 export function coverageFinding(r: Run, previous: ReviewedCriterion[] = [], legacy = false): ReviewFinding | undefined {
@@ -94,11 +126,15 @@ export function acceptanceVerification(r: Run) {
       const waived = !!r.browserWaived && status === 'unverified' && !criterion.gap &&
         evidence.some(({ kind }) => kind === 'browser') &&
         evidence.every((entry) => entry.kind === 'browser' ? entry.status !== 'failed' : entry.status === 'passed');
-      const deferred = status === 'unverified' && r.head && r.verificationDeferral?.head === r.head &&
+      const deferred = status === 'unverified' && !r.verificationDeferral?.humanReported && r.head && r.verificationDeferral?.head === r.head &&
         r.verificationDeferral.criteria.includes(criterion.id) && unavailable(r, criterion);
-      const awaitingHuman = waived ? 'Browser QA was skipped. Verify this criterion manually.' :
+      const reported = status === 'unverified' && r.verificationDeferral?.humanReported &&
+        r.verificationDeferral.head === r.head && r.verificationDeferral.criteria.includes(criterion.id) &&
+        evidence.every(e => e.status === 'passed') && reportedGaps(r).includes(criterion.id);
+      const awaitingHuman = reported ? 'Developer confirmed the prerequisite. Devloop did not verify it automatically. ' + criterion.gap :
+        waived ? 'Browser QA was skipped. Verify this criterion manually.' :
         deferred ? 'Deferred to manual QA. ' + criterion.gap : undefined;
-      return { ...criterion, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
+      return { ...criterion, reported, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
     }),
   };
 }
@@ -116,7 +152,7 @@ export function humanChecklist(r: Run) {
   const items = r.review?.manualQA;
   // Older reviews already had an explicit reviewer checklist but no classification.
   if (!report) return items ?? r.review?.humanQA ?? [];
-  const manual = report.criteria.flatMap(({ id, awaitingHuman }) => awaitingHuman ? [{
+  const manual = report.criteria.flatMap(({ id, awaitingHuman, reported }) => awaitingHuman && !reported ? [{
     id: 'publish-' + id, kind: 'product' as const, action: 'Verify ' + id + ' manually.', expected: awaitingHuman,
   }] : []);
   return [...manual, ...(items ?? []).filter((item) => {

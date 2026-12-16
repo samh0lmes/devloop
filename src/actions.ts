@@ -215,7 +215,7 @@ async function agentPrompt(
       'Perform a read-only code review. DevLoop owns test and browser execution. Report external prerequisites as kind dependency with a structured prerequisite and affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why. Use existing fixture and setup mechanisms for browser scenarios that require representative data or permissions.',
     );
     if (r.decisions?.some(d => d.verification && d.head === r.head))
-      context.push('Use the latest developer answer for each prerequisite on this revision. Distinguish human reports from automated evidence. Reconcile each proposed criterion, including omitted ones. Give a specific gap for unavailable checks. Do not ask for code changes solely to repeat a confirmed prerequisite.');
+      context.push('Use the latest developer answer for each prerequisite on this revision. Distinguish human reports from automated evidence. Reconcile each proposed criterion, including omitted ones. For unavailable checks, include the exact dependency key in the gap and map only automated checks Devloop can run. Do not ask for code changes solely to repeat a confirmed prerequisite.');
     const applicable = await reviewGuidance(r, s, await changedFiles(r, s));
     if (applicable) context.push(applicable);
     context.push(
