@@ -76,6 +76,7 @@ export interface Run {
   pendingInput?: HumanQuestion & { stage: Stage; head?: string };
   decisions?: {
     question?: Run['pendingInput'];
+    verification?: { id: string; yes: boolean };
     response: string;
     resolution?: 'answered' | 'defer-verification';
     at: string;

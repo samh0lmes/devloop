@@ -25,7 +25,7 @@ import {
 } from './config.ts';
 import { Store, newRun } from './state.ts';
 import { recordResponse } from './human.ts';
-import { recoverRepeatedDeferral } from './decisions.ts';
+import { answerVerification, recoverRepeatedDeferral } from './decisions.ts';
 import { Human, Infrastructure } from './contract.ts';
 import { clean } from './git.ts';
 import { rebaseRun } from './rebase.ts';
@@ -136,6 +136,7 @@ async function main() {
       'qa-effort': { type: 'string' },
       'scripted-qa': { type: 'boolean' },
       base: { type: 'string' },
+      answer: { type: 'string' },
       confirm: { type: 'boolean' },
       'defer-verification': { type: 'boolean' },
       stage: { type: 'string' },
@@ -178,7 +179,7 @@ async function main() {
   if (
     (cmd === 'respond' ? rest.length !== 1 : rest.length !== 0) ||
     ![
-      'complete', 'approve', 'skip-browser-qa', 'workspace-start', 'workspace-stop', 'workspace-restart',
+      'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'workspace-start', 'workspace-stop', 'workspace-restart',
       'open-editor', 'open-terminal', 'resume-agent', 'workspace-agent',
       'init',
       'budget',
@@ -489,6 +490,15 @@ async function main() {
         throw Error('Run changed. Refresh and try again.');
       if (r.status === 'completed' && !['workspace-start', 'workspace-restart', 'workspace-stop', 'open-editor', 'open-terminal'].includes(cmd))
         throw Error('This run was marked complete.');
+      if (cmd === 'answer-verification') {
+        const match = /^([a-f0-9]{64}):(yes|no)$/.exec(v.answer ?? '');
+        if (!v['if-version'] || !match || db.cancelled(key) || workspaceAgentActive(r))
+          throw Error('Use the current dashboard question to record this answer.');
+        answerVerification(r, match[1], match[2] === 'yes');
+        db.save(r, 'verification_answer', { head: r.head, answer: v.answer });
+        console.log('Answer saved. No checks or agents were started.');
+        return;
+      }
       if (cmd === 'complete') {
         if (!v.confirm) throw Error('Marking a run complete requires --confirm.');
         if (db.cancelled(key) || r.pendingInput || r.pendingReviews || r.inflight || workspaceAgentActive(r) ||
@@ -698,6 +708,7 @@ async function main() {
             key +
             ' "..." --resume',
         );
+      if (cmd === 'resume' && r.reviewAfterSetup) await clean(r, AbortSignal.timeout(20000));
       if (cmd === 'resume' || cmd === 'retry') {
         if (['done', 'cancelled'].includes(r.status))
           throw Error('Run is already ' + r.status);

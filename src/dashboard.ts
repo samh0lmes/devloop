@@ -1,3 +1,4 @@
+import { verificationQuestions } from './decisions.ts';
 import { startReviewWatch } from './review-watch.ts';
 import { trackingSummary } from './findings.ts';
 import { applyUpdate, updateStatus } from './update.ts';
@@ -41,7 +42,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
+  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -56,6 +57,7 @@ const control = z.strictObject({
   models: modelOverrides.optional(),
   scriptedQA: z.boolean().optional(),
   base: z.string().regex(/^[\w][\w./-]{0,199}$/).refine((v) => !v.includes('..')).optional(),
+  answer: z.string().regex(/^[a-f0-9]{64}:(yes|no)$/).optional(),
   confirmed: z.boolean().optional(),
   response: z.string().trim().min(1).max(16000).optional(),
   image: z.string().max(2_666_668).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
@@ -79,6 +81,14 @@ function latestReview(r: Run, db: Store) {
   };
 }
 function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
+  if (verificationQuestions(r).length) return {
+    title: 'Confirm the prerequisites on the run card',
+    detail: 'Choose Yes only for conditions you verified. Choose Not yet to keep the run stopped.',
+  };
+  if (r.status === 'paused' && r.reviewAfterSetup) return {
+    title: 'Ready for independent review',
+    detail: 'Resume starts review and can run checks and update the draft PR.',
+  };
   if (r.status === 'blocked') {
     if (['checks', 'handoff'].includes(r.stage) && r.reason.startsWith('Browser QA is unverified'))
       return {
@@ -145,6 +155,7 @@ function summary(r: Run, db: Store) {
     limits: r.limits,
     limitStop: r.limitStop,
     resumeAdvice: resumeAdvice(r, review),
+    verificationQuestions: verificationQuestions(r),
     deferrable: deferrableCriteria(r, db),
     rounds: r.rounds,
     latestReview: review && {
@@ -418,6 +429,10 @@ export function dashboardServer(root: string) {
         if (!r || b.version !== controlVersion(r))
           throw Error('Run changed. Refresh and try again.');
         args.push('--if-version', b.version);
+        if (b.action === 'answer-verification') {
+          if (!b.answer) throw Error('Choose an answer.');
+          args.push('--answer', b.answer);
+        }
         if (b.action === 'complete') {
           if (!b.confirmed) throw Error('Confirm completion before continuing.');
           args.push('--confirm');

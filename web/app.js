@@ -358,6 +358,36 @@ function buildCard(r) {
     if (pr) row.append(pr);
     row.append(complete());
     d.append(row);
+  } else if (r.verificationQuestions?.length) {
+    const questions = r.verificationQuestions;
+    const left = questions.filter(q => !q.answer).length;
+    d.append(el('h4', '', left + (left === 1 ? ' confirmation needed' : ' confirmations needed')),
+      el('p', 'context', 'Answer each question for this revision. Once all are confirmed, resume independent review. Your answers do not run checks or approve the PR.'));
+    for (const [index, item] of questions.entries()) {
+      const section = el('section', 'review-overview');
+      section.append(el('h4', '', (index + 1) + '. ' + item.question), el('p', 'context', item.detail));
+      if (item.checks.length) {
+        const list = el('ul', 'context');
+        for (const check of item.checks) list.append(el('li', '', check));
+        section.append(list);
+      }
+      const row = el('div', 'actions');
+      for (const [value, label] of [[true, 'Yes'], [false, 'Not yet']]) {
+        const choice = button(label, () => control(r, 'answer-verification', {
+          answer: item.id + (value ? ':yes' : ':no'),
+        }), item.answer === value ? 'primary' : '');
+        choice.setAttribute('aria-pressed', String(item.answer === value));
+        row.append(choice);
+      }
+      if (item.answer !== undefined) row.append(el('small', 'muted', item.answer ? 'Confirmed' : 'Waiting for confirmation'));
+      section.append(row);
+      d.append(section);
+    }
+    const row = el('div', 'actions');
+    row.append(button('Run details', () => details(r)));
+    const pr = renderPR(r);
+    if (pr) row.append(pr);
+    d.append(row);
   } else if (attention) {
     const q = r.question;
     const stop = stoppedBudget(r);

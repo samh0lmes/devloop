@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { OrchestrationError, type Dependency, type HumanQuestion } from './contract.ts';
 import type { Run, Store } from './state.ts';
 
@@ -155,4 +156,43 @@ export function repeatedDecisionError(question: HumanQuestion) {
   return new OrchestrationError(
     'The agent requested an already answered decision without new evidence. Review the saved answer and agent output, then retry this stage with any missing facts. Decision: ' + question.question,
   );
+}
+
+export const repeatedDependency = 'The agent repeated a deferred dependency and produced no new revision. Inspect the saved decision and worktree before retrying.';
+
+export function verificationQuestions(r: Run) {
+  if (r.status !== 'blocked' || r.stage !== 'implement' || r.reason !== repeatedDependency ||
+      !r.head || r.head !== r.publishedHead || r.pendingInput || r.pendingReviews ||
+      r.dependencies?.some(d => d.scope === 'implementation' && d.blocksProgress)) return [];
+  const head = r.head;
+  return deferredChecks(r).map(dependency => {
+    const checks = dependency.checks.filter(id => id.startsWith('check:')).map(id => id.slice(6));
+    const specs = checks.length && checks.every(name => name.endsWith('_spec.rb'));
+    const runner = dependency.verificationMode === 'runner' && checks.length;
+    const question = runner
+      ? 'Did ' + (specs ? 'the listed RSpec tests' : 'the listed checks') + ' pass on revision ' + head.slice(0, 8) + '?'
+      : /\bbackfill\b/i.test(dependency.description)
+        ? 'Was the backfill run, and did you verify all the conditions below?'
+        : 'Can you confirm this prerequisite is satisfied?';
+    const id = createHash('sha256').update(JSON.stringify([r.head, r.rounds, dependency])).digest('hex');
+    const answer = r.decisions?.findLast(d => d.verification?.id === id)?.verification?.yes;
+    return { id, question, detail: dependency.description, checks: runner ? checks : [], answer };
+  });
+}
+
+export function answerVerification(r: Run, id: string, yes: boolean) {
+  const questions = verificationQuestions(r);
+  const item = questions.find(q => q.id === id);
+  if (!item) throw Error('Verification question changed. Refresh the dashboard.');
+  const response = [item.question, item.detail, ...item.checks, yes ? 'Yes, confirmed by the developer.' : 'Not yet confirmed.'].join('\n');
+  (r.decisions ??= []).push({ head: r.head, stage: r.stage, at: new Date().toISOString(),
+    verification: { id, yes }, response, resolution: 'answered' });
+  if (!verificationQuestions(r).every(q => q.answer)) return;
+  r.status = 'paused';
+  r.stage = 'setup';
+  r.reviewAfterSetup = true;
+  delete r.checksAfterSetup;
+  delete r.reviewThread;
+  delete r.failureKind;
+  r.reason = 'Prerequisites confirmed. Resume to have the reviewer check the outstanding findings and acceptance criteria on this revision.';
 }
