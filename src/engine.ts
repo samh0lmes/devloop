@@ -265,6 +265,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       if (!r.head || r.head !== r.verified || r.head !== r.approval)
         throw new Human('Missing revision-bound evidence');
       r.pr = await a.publish();
+      // Commits pushed to the branch outside Devloop are adopted without review or tests, so review them first.
+      if (r.head !== r.verified || r.head !== r.approval) return 'review';
       return 'ci';
     case 'ci': {
       const failure = await a.ci();
@@ -275,6 +277,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       await a.teardown();
       return r.pr ? 'handoff' : 'publish';
     case 'handoff': {
+      // A run stopped here by an adopted, unreviewed head resumes through review instead of blocking again.
+      if (r.head && (r.head !== r.approval || r.head !== r.verified)) return 'review';
       const hold = (r.p.manualQA ?? !!r.p.development) && r.manualApproval !== r.head;
       await a.handoff(hold);
       if (hold) {
