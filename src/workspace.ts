@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Run } from './state.ts';
+import { protectProject, redact } from './redact.ts';
 import { agentEnv } from './agent.ts';
 import { agentProvider } from './config.ts';
 import { bare, hostEnv, work } from './git.ts';
@@ -84,6 +85,7 @@ export async function stopWorkspace(r: Run, signal = AbortSignal.timeout(30000))
 }
 
 export async function startWorkspace(r: Run, path: string, signal: AbortSignal) {
+  protectProject(r.p);
   const config = r.p.development;
   if (!config || !r.head) throw Error('Configure development in the private project profile and prepare a run first.');
   if (r.workspace && await workspaceReady(r, signal)) return workspaceURL(r)!;
@@ -136,7 +138,7 @@ export async function startWorkspace(r: Run, path: string, signal: AbortSignal) 
     throw Error('The workspace app did not become ready.');
   } catch (error) {
     await command('docker', ['logs', '--tail', '100', name(r)], { env: hostEnv(), ms: 5000 })
-      .then(({ out, err }) => writeFileSync(join(dir, 'startup.log'), out + err, { mode: 0o600 })).catch(() => {});
+      .then(({ out, err }) => writeFileSync(join(dir, 'startup.log'), redact(out + err), { mode: 0o600 })).catch(() => {});
     await stopWorkspace(r).catch(() => {});
     throw Error((error as Error).message + ' See the private workspace startup log at ' + join(dir, 'startup.log') + '.');
   }

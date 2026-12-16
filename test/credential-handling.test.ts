@@ -1,3 +1,6 @@
+import {createServer} from 'node:http';
+import {existsSync} from 'node:fs';
+import {runExternalBrowser} from '../src/external-browser.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -11,7 +14,7 @@ import { signIn } from '../src/external-browser.ts';
 import { Infrastructure } from '../src/contract.ts';
 import { chromeInstalled, form, loginServer } from './login-server.ts';
 
-const login = { email: 'DEVLOOP_TEST_EMAIL', password: 'DEVLOOP_TEST_PASSWORD' };
+const login = { syntheticAccount: true as const, email: 'DEVLOOP_TEST_EMAIL', password: 'DEVLOOP_TEST_PASSWORD' };
 
 function home(password?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'devloop-cred-'));
@@ -139,4 +142,60 @@ test('a run saved before login.form existed signs in with the form from the curr
   delete (old as { form?: unknown }).form;
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ projects: { demo: { browser: { external: { login } } } } }));
   await assert.rejects(signIn(r, old as never, site.origin, site.origin, join(dir, 's2.json'), (v) => v, AbortSignal.timeout(60000)), /login\.form is missing/);
+});
+
+for (const chained of [false, true]) test('sign-in blocks cross-origin redirects, chained=' + chained, {skip: !chromeInstalled}, async t => {
+  const {dir} = home('SYNTHETIC-redirect');
+  t.after(()=>{delete process.env.DEVLOOP_HOME;});
+  const r = run(dir,'SYNTHETIC-redirect');
+  let visits = 0;
+  const target = createServer((_req,res)=>{visits++;res.end('unexpected');});
+  const source = createServer((req,res)=>res.writeHead(302,{Location:chained && req.url !== '/hop' ? '/hop' : origin(target)}).end());
+  function origin(server: typeof target) {
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== 'string');
+    return 'http://127.0.0.1:'+addr.port;
+  }
+  for (const server of [target,source]) {
+    await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+    t.after(()=>{server.closeAllConnections();server.close();});
+  }
+  const state = join(dir,'session.json');
+  const login = r.p.browser?.external?.login;
+  assert.ok(login);
+  await assert.rejects(signIn(r,login,origin(source),origin(source),state,v=>v,AbortSignal.timeout(30000)),/Sign-in failed/);
+  assert.equal(visits,0);
+  assert.equal(existsSync(state),false);
+});
+
+for (const cancel of [false,true]) test('external QA discards screenshots and session on '+(cancel?'cancellation':'process failure'), {skip:!chromeInstalled}, async t=>{
+  const site = await loginServer({email:'qa@example.com',password:'SYNTHETIC-pw'},'synthetic-session');
+  const {dir} = home('SYNTHETIC-pw');
+  const r = run(dir,'SYNTHETIC-pw');
+  const path = process.env.PATH;
+  t.after(()=>{delete process.env.DEVLOOP_HOME;process.env.PATH=path;return site.close();});
+  process.env.PATH=dir+':'+path;
+  r.head='a'.repeat(40);
+  r.p.repoPath=dir;
+  r.models.qa={provider:'claude',model:'default'};
+  const external = r.p.browser?.external;
+  assert.ok(external);
+  external.url=site.origin;
+  external.ready.checkRun=undefined;
+  external.remoteRevision=['node','-e','console.log("a".repeat(40))','{branch}'];
+  const receipt=join(dir,'receipt');
+  writeFileSync(join(dir,'claude'),`#!/usr/bin/env node
+const fs=require('fs');
+if (!fs.existsSync('session.json')) process.exit(10);
+fs.writeFileSync('scenario.png','temporary');
+fs.writeFileSync(${JSON.stringify(receipt)},process.cwd());
+console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,structured_output:{status:'passed',observed:'wrong'}}));
+${cancel ? 'setTimeout(()=>{},30000)' : 'process.exitCode=1'}`,{mode:0o700});
+  const ctrl=new AbortController();
+  const timer=setInterval(()=>{if(cancel && existsSync(receipt))ctrl.abort();},25);
+  t.after(()=>clearInterval(timer));
+  const result=runExternalBrowser(r,[{id:'scenario',steps:'observe',expected:'test'}],dir,v=>v,ctrl.signal);
+  if (cancel) await assert.rejects(result,/Interrupted|aborted/);
+  else assert.match((await result).out,/"status":"blocked"/);
+  assert.equal(existsSync(readFileSync(receipt,'utf8')),false);
 });

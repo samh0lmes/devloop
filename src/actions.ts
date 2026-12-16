@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { reviewContext } from './reviews.ts';
 import { decisionContext } from './human.ts';
 import { deferredChecks, verificationMode } from './decisions.ts';
 import { meterAgent, recordClaudeResponse, threshold } from './usage.ts';
@@ -119,6 +120,9 @@ async function agentPrompt(
   s: AbortSignal,
   threadId?: string,
 ) {
+  const authority = agentProvider(implementationModel(r)) === 'codex'
+    ? 'You have a sandboxed shell. Use it only for worktree inspection. Leave Git mutations and verification to Devloop.'
+    : 'You have no shell.';
   const ticket = ticketContext(r);
   const evidence = r.browserEvidence?.head === r.head && r.browserEvidence;
   if (evidence)
@@ -127,7 +131,7 @@ async function agentPrompt(
       JSON.stringify(evidence),
       { mode: 0o600 },
     );
-  const requests =
+  const requests = reviewContext(r, role === 'review') + '\n' +
     'Return humanInput only for a material unresolved ambiguity or prerequisite that blocks meaningful progress. Use a stable decisionKey for the underlying issue and state concrete newEvidence when a prior resolution no longer applies. Report dependencies with a stable key, scope (verification, implementation, or out-of-scope), description, affected browser scenario IDs or exact check names prefixed with check: in checks, and whether implementation progress is blocked. Set verificationMode to runner for missing local test tools or services, provider for live provider-only evidence, or deferred for unavailable product behavior. Keep unavailable checks unverified. Report out-of-scope dependencies without expanding the ticket. Ask one decision at a time in plain language. Include a concrete example (sample dates, amounts or actions, and the resulting behavior), explain what changes for the user, and recommend a specific answer with a short rationale. Describe external dependencies by their missing behavior as well as their ticket ID. Keep each field brief. Otherwise return null. Human decisions override earlier proposed remediations. Apply explicit scope deferrals, and keep unverified behavior visible.';
   if (role === 'review' && r.reviewThread?.head === r.head && r.reviewThread)
     return [
@@ -149,7 +153,7 @@ async function agentPrompt(
       browserInstructions,
       'Previously derived acceptance criteria: ' + JSON.stringify(r.summary?.acceptanceCriteria ?? []),
       decisionContext(r, r.implementationDecisionCount ?? 0),
-      'You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      authority + ' To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
       r.feedback,
       evidence && 'Read ' + join(r.dir, 'ticket-context', 'browser-evidence.json') + ' for the full scenario report.',
     ]
@@ -174,7 +178,7 @@ async function agentPrompt(
     context.push(
       'Configured checks: ' + JSON.stringify(r.p.checks),
       'Previously derived acceptance criteria: ' + JSON.stringify(r.summary?.acceptanceCriteria ?? []),
-      'Implement this ticket. You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
+      'Implement this ticket. ' + authority + ' To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
     if (r.p.browser?.flows.length)
       context.push(
@@ -234,7 +238,8 @@ async function agentPrompt(
       );
     }
     // A focused retry re-reads the same fix diff the omitted verdict covered.
-    const from = (r.verificationRetry ? db.completedReviews(r).findLast(({ head }) => head !== r.head)?.head : previous?.head) ?? r.base!;
+    const from = r.pendingReviews?.original ?? (r.verificationRetry ? db.completedReviews(r).findLast(({ head }) => head !== r.head)?.head : previous?.head) ?? r.base;
+    if (!from) throw new Infrastructure('Missing base for review.');
     context.push(
       'Diff ' + from + '..' + r.head,
       await git(
@@ -505,7 +510,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     return id && r.nativeSessions?.[home]?.includes(id) ? id : undefined;
   }
   async function agent(
-    role: AgentRequest['role'], model: Model, home: string, prompt: string,
+    role: Exclude<AgentRequest['role'], 'probe'>, model: Model, home: string, prompt: string,
     thread: string | undefined, saveSession: (id: string) => void = () => {},
   ) {
     const claude = agentProvider(model) === 'claude';
@@ -526,7 +531,8 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         timeout: Math.max(1, Math.min(r.limits.commandSeconds * 1000, r.deadline - Date.now())),
         session: activeSession, maxTurns,
         image: role === 'implementation' && !claude ? r.feedbackImage : undefined,
-        schema: role === 'ticket' ? ticketContextSchema : resultContract(role as 'implementation' | 'review' | 'qa'),
+        schema: role === 'ticket' ? ticketContextSchema :
+          resultContract(role, !!r.pendingReviews),
         linearMcp: role === 'ticket' ? (r.p.linear.mcp ?? 'linear') : undefined,
         onSession(id) {
           activeSession = id;
@@ -605,6 +611,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
     }),
     async implement() {
+      if (r.pendingReviews) await clean(r, s);
       const separate = separateRemediation(r);
       const thread = separate ? r.remediationSession : r.session;
       const home = separate ? 'remediation' : 'implementation';
@@ -648,18 +655,23 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
       return result;
     }),
-    // Browser screenshots are temporary, so remove them however the stage ends: pass, fail, error or cancel.
+    // Failed and interrupted checks must never leave a publishable capture.
     checks: (prior?: Check[], options: { browserOnly?: boolean } = {}) => verification(async () => {
       try {
-        return await verifyChecks(prior, options);
+        const results = await verifyChecks(prior, options);
+        if (results.some(c => c.exit || c.status === 'blocked')) discardScreenshots(r, true);
+        return results;
+      } catch (error) {
+        discardScreenshots(r, true);
+        throw error;
       } finally {
         discardScreenshots(r);
       }
     }),
     ci: () => checkCI(r, db, s),
-    handoff: (hold?: boolean) => handoff(r, s, hold),
-    draft: () => publishDraft(r, s),
-    publish: () => publish(r, s),
+    handoff: (hold?: boolean) => handoff(r, s, hold, db),
+    draft: () => publishDraft(r, s, db),
+    publish: () => publish(r, s, db),
     refreshPR: (snapshot: Run) => refreshRunPR(snapshot, s),
     recover: () => sweep(r),
   };

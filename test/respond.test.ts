@@ -13,6 +13,7 @@ test('CLI persists answers before resume, rejects bypass, and preserves budgets,
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cfg = configSchema.parse(example),
     p = cfg.projects.demo;
+  cfg.projects.demo.acknowledgeCodexReads = true;
   writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
   const db = new Store(join(root, 'demo'));
   t.after(() => db.db.close());

@@ -104,15 +104,16 @@ export function claudeArgs(r: AgentRequest, schema: string) {
       tool === 'Edit' || tool === 'Write' ? tool + '(/' + r.cwd + '/**)' : tool),
     ...(r.linearMcp ? linearReadTools.map((tool) => 'mcp__' + r.linearMcp + '__' + tool) : []),
   ];
-  // Intake uses a dedicated working directory, user-scope MCP, and a read-only
-  // connection. The permission mode denies tools that would prompt.
+  // Intake uses the official endpoint and excludes inherited user grants.
+  // dontAsk denies tools that would prompt.
   return [
     '-p', '--verbose', '--output-format', 'stream-json',
     '--json-schema', schema, '--permission-mode', 'dontAsk', '--tools', tools,
-    '--setting-sources', 'user',
+    '--setting-sources', r.linearMcp ? '' : 'user',
     '--settings', JSON.stringify({ permissions: { deny } }),
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
-    ...(!r.linearMcp ? ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'] : []),
+    '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: r.linearMcp
+      ? { [r.linearMcp]: { type: 'http', url: 'https://mcp.linear.app/mcp' } } : {} }),
     ...(r.model.model !== 'default' ? ['--model', r.model.model] : []),
     ...(r.model.effort ? ['--effort', r.model.effort] : []),
     ...(r.maxTurns === undefined ? [] : ['--max-turns', String(r.maxTurns)]),
@@ -120,7 +121,7 @@ export function claudeArgs(r: AgentRequest, schema: string) {
   ];
 }
 
-async function codexArgs(r: AgentRequest, schema: string) {
+export async function codexArgs(r: AgentRequest, schema: string) {
   const servers = await codexMcp(r.cwd, r.signal);
   if (r.linearMcp && !servers.some((server) => server.enabled && server.name === r.linearMcp))
     throw new Infrastructure('Linear MCP server "' + r.linearMcp + '" is not enabled in Codex. Run codex mcp list and check the project configuration.');
@@ -173,6 +174,7 @@ export async function runAgent(r: AgentRequest) {
     let failed = false;
     const calls = new Map<string, unknown[]>();
     function saveToolResult(name: string, result: unknown) {
+      if (!linearReadTools.includes(name)) throw new Infrastructure('Unexpected Linear tool receipt.');
       const results = calls.get(name) ?? [];
       results.push(result);
       calls.set(name, results);

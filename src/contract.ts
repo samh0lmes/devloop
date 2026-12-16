@@ -87,6 +87,7 @@ export const findingVerdict = z.strictObject({
 });
 export type FindingVerdict = z.infer<typeof findingVerdict>;
 export const review = z.strictObject({
+  verifiedComments: z.array(z.string()).optional(),
   summary: z.string().min(1),
   humanInput: humanQuestion.nullable().optional(),
   findings: z.array(reviewFinding),
@@ -120,9 +121,10 @@ export const qaAssessment = z.strictObject({
   findings: z.array(z.string().min(1).max(1000)).max(20),
 });
 export type WorkerRole = 'implementation' | 'review' | 'qa';
-export function resultContract(role: WorkerRole) {
+export function resultContract(role: WorkerRole, responding = false) {
   if (role === 'qa') return qaAssessment;
-  if (role === 'review') return review.required().extend({
+  if (role === 'review') return review.omit({ verifiedComments: true }).required().extend({
+    ...(responding ? { verifiedComments: review.shape.verifiedComments.unwrap() } : {}),
     prSummary: review.shape.prSummary, resolved: review.shape.resolved,
     manualQA: z.array(manualQAItem.required().extend({
       criterionId: browserScenarioId.nullable(),

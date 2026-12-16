@@ -130,6 +130,8 @@ export interface Run {
   retries: number;
   inflight: boolean;
   reason: string;
+  processedComments?: string[];
+  pendingReviews?: { original: string; threads: ReturnType<typeof import('./reviews.ts').reviewThreads>['threads'] };
   manualApproval?: string;
   manualFeedback?: boolean;
   feedbackImage?: string;

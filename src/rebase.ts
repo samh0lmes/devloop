@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Human } from './contract.ts';
 import { identity } from './github.ts';
-import { bare, checkRepo, clean, ghEnv, git, guard, hostEnv, remoteArgs, work } from './git.ts';
+import { bare, checkRepo, clean, commitArgs, ghEnv, git, guard, hostEnv, remoteArgs, work } from './git.ts';
 import { command } from './proc.ts';
 import type { Run, Store } from './state.ts';
 
@@ -63,9 +63,9 @@ export async function rebaseRun(r: Run, db: Store, signal: AbortSignal, patch?: 
   try {
     if (patch) {
       await git(['apply', '--index', '--binary', '--', input], signal, path);
-      await git([...commitIdentity, 'commit', '-m', 'Devloop ' + r.key + ' rebased snapshot'], signal, path);
+      await git([...commitArgs(r.p), 'commit', '-m', 'Devloop ' + r.key + ' rebased snapshot'], signal, path);
     } else {
-      await git([...commitIdentity, 'rebase', '--onto', base, originalBase], signal, path);
+      await git([...commitArgs(r.p), 'rebase', ...(r.p.commitSigning ? ['--gpg-sign'] : []), '--onto', base, originalBase], signal, path);
     }
     const head = await git(['rev-parse', 'HEAD'], signal, path);
     if (await git(['rev-parse', 'HEAD^{tree}'], signal, path) ===

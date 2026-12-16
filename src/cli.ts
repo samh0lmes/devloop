@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
-  agentProvider,
+  agentProvider, checkProviderAccess,
   configSchema,
   effort,
   example,
@@ -41,6 +41,7 @@ import { executionSlot, tryLease } from './leases.ts';
 import { assertRunPaths, privateHome, removeTemporaryRunFiles } from './local-paths.ts';
 import { privateJSON, protectProject, redact } from './redact.ts';
 import { handoff } from './github.ts';
+import { publishScreenshots } from './qa-artifacts.ts';
 import { saveFeedbackImage } from './feedback-image.ts';
 import { interactiveAgent, openEditor, openTerminal, startWorkspace, stopWorkspace, workspacePath, workspaceSession } from './workspace.ts';
 process.umask(0o077);
@@ -61,6 +62,7 @@ devloop status [TICKET] [--project NAME]
 devloop usage|metrics|logs|resume|cancel TICKET [--project NAME]
 devloop rebase TICKET [--project NAME] [--patch FILE --patch-base SHA]
 devloop address-reviews TICKET [--project NAME]
+devloop publish-screenshots TICKET --revision SHA --confirm [--project NAME]
 devloop delete TICKET --confirm [--project NAME]
 devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
 devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--extend-minutes N]
@@ -187,7 +189,7 @@ async function main() {
       'metrics',
       'logs',
       'cancel',
-      'delete',
+      'delete', 'publish-screenshots',
       'resume',
       'retry',
       'rebase',
@@ -195,15 +197,15 @@ async function main() {
     ].includes(cmd)
   )
     throw Error(usage);
-  if (v.revision !== undefined && (cmd !== 'browser-qa' || !/^[a-f0-9]{40}$/.test(v.revision)))
-    throw Error('--revision requires browser-qa and a full commit SHA');
+  if (v.revision !== undefined && (!['browser-qa', 'publish-screenshots'].includes(cmd) || !/^[a-f0-9]{40}$/.test(v.revision)))
+    throw Error('--revision requires browser-qa or publish-screenshots and a full commit SHA');
   if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
     (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
     throw Error('--patch FILE and --patch-base FULL-SHA must be used together with rebase');
   if (v['feedback-image'] && !(cmd === 'respond' && v.resume && v.stage === 'implement'))
     throw Error('Attach images only when resuming from manual QA feedback.');
   if (v.resume && cmd !== 'respond') throw Error('--resume requires respond');
-  if (v.confirm && cmd !== 'delete') throw Error('--confirm requires delete');
+  if (v.confirm && !['delete', 'publish-screenshots'].includes(cmd)) throw Error('--confirm requires delete or publish-screenshots');
   if (cmd === 'respond' && v.stage && v.stage !== 'implement')
     throw Error(
       'respond supports only --stage implement for explicitly requested edits',
@@ -248,6 +250,7 @@ async function main() {
     const { browser: _browser, ...demo } = example.projects.demo;
     const template = {
       ...example,
+      models: { implementation: { provider: 'claude' } },
       projects: { [v.project ? safeName.parse(v.project) : 'demo']: demo },
     };
     configSchema.parse(template);
@@ -273,6 +276,7 @@ async function main() {
       { ...cfg.limits, ...p.limits },
     );
     probe.qaAgent = !!(p.models?.qa?.provider || cfg.models.qa?.provider);
+    checkProviderAccess(p, probe.models);
     const rows = await doctor(probe, v['linear-ticket'] && ticketKey.parse(v['linear-ticket']));
     console.log(privateJSON(rows, 2));
     if (rows.some((r) => !r.ok)) process.exitCode = 2;
@@ -452,7 +456,7 @@ async function main() {
         return;
       }
       if (cmd === 'run' && r) throw Error('Run already exists. Use status or resume.');
-      if (['run', 'resume', 'retry', 'browser-qa'].includes(cmd) || (cmd === 'respond' && v.resume)) {
+      if (['run', 'resume', 'retry', 'browser-qa', 'address-reviews'].includes(cmd) || (cmd === 'respond' && v.resume)) {
         if (r && db.cancelled(key)) throw Error('Run is cancelled');
         const leases = join(root, 'leases');
         releaseTicket = tryLease(leases, 'github-ticket:' + (r?.p ?? p).github.repo.toLowerCase() + ':' + key);
@@ -462,6 +466,7 @@ async function main() {
       if (cmd === 'run') {
         if (!task && key.startsWith('TASK-')) throw Error('Use --task to start a local task.');
         const models = resolveModels(cfg, p, flags);
+        checkProviderAccess(p, models);
         r = newRun(root, name, key, v.base ? { ...p, base: v.base } : p, models, {
           ...cfg.limits,
           ...p.limits,
@@ -477,6 +482,17 @@ async function main() {
       assertRunPaths(db.path, r);
       if (v['if-version'] && controlVersion(r) !== v['if-version'])
         throw Error('Run changed. Refresh and try again.');
+      if (['resume', 'retry', 'address-reviews', 'resume-agent', 'workspace-agent'].includes(cmd) || (cmd === 'respond' && v.resume))
+        checkProviderAccess(p, r.models);
+      if (cmd === 'publish-screenshots') {
+        if (!v.confirm || !v.revision || db.cancelled(key) || !['awaiting_manual_qa', 'done'].includes(r.status) ||
+            r.verified !== v.revision || !r.qaArtifacts?.images.length || r.qaArtifacts.head !== v.revision)
+          throw Error('Inspect the saved images, then confirm the verified revision with --revision SHA --confirm.');
+        await publishScreenshots(r, AbortSignal.timeout(90000), v.revision);
+        db.save(r, 'screenshots_approved', { head: v.revision });
+        console.log(privateJSON(r.qaArtifacts, 2));
+        return;
+      }
       if (cmd === 'browser-qa') {
         const ctrl = new AbortController();
         const stop = () => ctrl.abort();
@@ -515,11 +531,14 @@ async function main() {
       }
       if (cmd === 'address-reviews') {
         if (db.cancelled(key)) throw Error('Run is cancelled');
-        const result = await addressReviews(r, db, AbortSignal.timeout(30 * 60000), p.reviewSignature, p.checks);
-        console.log(result.state === 'OPEN'
-          ? 'Addressed ' + result.handled + ' review thread(s) on ' + key + (result.pushed ? ' and pushed ' + result.pushed.slice(0, 7) : '')
-          : 'Pull request is ' + result.state.toLowerCase());
-        return;
+        if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase()) throw Error('Configured repository changed.');
+        r.p.reviewSignature = p.reviewSignature;
+        if (p.manualQA) r.p.manualQA = true;
+        if (!await addressReviews(r, db, AbortSignal.timeout(60000))) {
+          console.log('No new review feedback.');
+          return;
+        }
+        cmd = 'resume';
       }
       if (cmd === 'skip-browser-qa') {
         if (db.cancelled(key)) throw Error('Run is cancelled');
@@ -545,7 +564,7 @@ async function main() {
           const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120000)]);
           for (let attempt = 0; ; attempt++) {
             try {
-              await handoff(r, signal);
+              await handoff(r, signal, false, db);
               break;
             } catch (error) {
               if (attempt >= r.limits.infraRetries || error instanceof Human || signal.aborted) throw error;
@@ -577,6 +596,7 @@ async function main() {
         else if (cmd === 'open-terminal') await openTerminal(path);
         else if (cmd === 'workspace-agent') {
           if (db.cancelled(key)) throw Error('Run is cancelled');
+          console.log('Interactive resume uses your native CLI permissions, hooks and tools. Headless restrictions do not apply.');
           workspaceSession(r);
           const abort = new AbortController();
           const timer = setInterval(() => { if (db.cancelled(key)) abort.abort(); }, 200);
@@ -593,6 +613,7 @@ async function main() {
           }
         }
         else if (cmd === 'resume-agent') {
+          console.log('Interactive resume uses your native CLI permissions, hooks and tools. Headless restrictions do not apply.');
           workspaceSession(r);
           const profiles = ['CODEX_HOME', 'CLAUDE_CONFIG_DIR'].flatMap((key) => process.env[key] ? [key + '=' + process.env[key]] : []);
           await openTerminal(path, ['env', 'DEVLOOP_HOME=' + root, ...profiles, process.execPath, fileURLToPath(import.meta.url), 'workspace-agent', '--project', name, '--', key]);

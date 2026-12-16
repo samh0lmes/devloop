@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,4 +117,33 @@ test('leaves the checkpoint untouched on conflict and accepts a prepared patch f
   const restored = db.load(run.key)!;
   assert.equal(readFileSync(join(work(restored), 'shared'), 'utf8'), 'resolved version\n');
   assert.equal(readFileSync(join(before, 'shared'), 'utf8'), 'ticket version\n');
+});
+
+test('configured signing survives rebase including a dirty checkpoint', async t => {
+  if (spawnSync('gpg', ['--version'], { stdio: 'ignore' }).status !== 0) return t.skip('Requires GnuPG');
+  const {run,db,signal,upstream,save} = await fixture(t);
+  // GnuPG's Unix socket path can exceed the macOS limit under the default TMPDIR.
+  const home = mkdtempSync('/tmp/dl-gpg-');
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  const env = {HOME:home, PATH:process.env.PATH};
+  t.after(() => {
+    process.env.HOME = previous;
+    try { execFileSync('gpgconf', ['--kill','all'], {env}); }
+    finally { rmSync(home,{recursive:true,force:true}); }
+  });
+  const gpg = (...args:string[]) => execFileSync('gpg', ['--batch', ...args], {env,encoding:'utf8'});
+  gpg('--pinentry-mode','loopback','--passphrase','','--quick-gen-key','Fixture <fixture@example.invalid>','ed25519','sign','1d');
+  const signingKey = gpg('--with-colons','--list-secret-keys').split('\n').find(line=>line.startsWith('fpr:'))?.split(':')[9];
+  assert.ok(signingKey);
+  run.p.commitSigning = { name:'Fixture',email:'fixture@example.invalid',signingKey };
+  writeFileSync(join(work(run),'ticket'),'first');
+  run.head = await save(work(run),'first');
+  writeFileSync(join(work(run),'ticket'),'second');
+  writeFileSync(join(upstream,'base'),'update');
+  await save(upstream,'advance');
+  await rebaseRun(run,db,signal);
+  const saved = db.load(run.key);
+  assert.ok(saved?.base);
+  assert.equal(await git(['log','--format=%G?',saved.base+'..HEAD'],signal,work(saved)), 'G\nG');
 });

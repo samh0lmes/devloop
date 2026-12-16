@@ -26,6 +26,8 @@ async function fixture() {
     ),
   );
   const p = config.projects.demo;
+  config.models.implementation.provider = 'codex';
+  p.acknowledgeCodexReads = true;
   p.repoPath = join(root, 'absent');
   p.instructions = 'private project instructions';
   p.github.account = 'account-private';
