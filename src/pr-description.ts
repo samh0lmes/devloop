@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { browserQA, browserQAPassed, outstandingVerification } from './browser-evidence.ts';
 import { verificationMode } from './decisions.ts';
-import { acceptanceBlocker, acceptanceVerification, humanChecklist } from './acceptance.ts';
+import { acceptanceBlocker, acceptanceVerification, checksComplete, humanChecklist } from './acceptance.ts';
 import { redact } from './redact.ts';
 import { pullNumber } from './reviews.ts';
 import type { Run } from './state.ts';
@@ -70,8 +70,10 @@ function nextStep(r: Run) {
   if (!reviewed) return 'Complete independent code review on this revision.';
   if (required && !browserPassed) return 'Complete browser QA on this revision.';
   if (acceptanceBlocker(r)) return 'Resolve the functional verification gaps listed under Acceptance verification.';
-  if (r.verified !== r.head) return 'Complete the configured verification checks.';
+  if (!checksComplete(r)) return 'Complete the configured verification checks.';
   if (r.p?.github.workflow && ci?.conclusion !== 'success') return 'Wait for GitHub Actions to pass on this revision.';
+  if (r.verificationDeferral && r.verificationDeferral.head === r.head)
+    return 'Verify deferred acceptance criteria manually before approving this draft.';
   if (r.status === 'awaiting_manual_qa' || (r.stage === 'handoff' && (r.p?.manualQA ?? !!r.p?.development) && r.manualApproval !== r.head))
     return 'Review the tested revision and approve the DevLoop handoff.';
   return 'Complete the DevLoop handoff.';
@@ -232,6 +234,8 @@ function sections(r: Run, earlyDraft: boolean) {
 
   const outstanding = outstandingVerification(r);
   const issues = unique([
+    ...(r.verificationDeferral && r.verificationDeferral.head === r.head
+      ? ['Deferred to manual QA, unverified on this revision — ' + r.verificationDeferral.criteria.map(id => line(id)).join(', ')] : []),
     ...(r.browserWaived ? ['Browser QA was skipped at the developer\'s request; verify the browser behavior manually.'] : []),
     ...(acceptanceBlocker(r) ? ['Merge blocker — acceptance verification is incomplete.'] : []),
     ...(browserQA(r) && !browserQAPassed(r) ? ['Merge blocker — required browser evidence is incomplete.'] : []),

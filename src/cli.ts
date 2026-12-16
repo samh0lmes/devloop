@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deferVerification } from './acceptance.ts';
 import { show, controlVersion } from './status.ts';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +66,7 @@ devloop address-reviews TICKET [--project NAME]
 devloop publish-screenshots TICKET --revision SHA --confirm [--project NAME]
 devloop delete TICKET --confirm [--project NAME]
 devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
-devloop retry TICKET --stage STAGE [--project NAME] [--token-budget TOTAL] [--extend-minutes N]
+devloop retry TICKET --stage STAGE [--project NAME] [--defer-verification --revision SHA] [--token-budget TOTAL] [--extend-minutes N]
 run, resume and retry accept repeated --limit NAME=VALUE overrides.
 Set --provider, --model and --effort for implementation. Prefix these with
 review-, remediation- or qa- for the other stages. Use --scripted-qa to skip QA agent assessment.
@@ -135,6 +136,7 @@ async function main() {
       'scripted-qa': { type: 'boolean' },
       base: { type: 'string' },
       confirm: { type: 'boolean' },
+      'defer-verification': { type: 'boolean' },
       stage: { type: 'string' },
       'extend-minutes': { type: 'string' },
       'linear-ticket': { type: 'string' },
@@ -197,8 +199,10 @@ async function main() {
     ].includes(cmd)
   )
     throw Error(usage);
-  if (v.revision !== undefined && (!['browser-qa', 'publish-screenshots'].includes(cmd) || !/^[a-f0-9]{40}$/.test(v.revision)))
-    throw Error('--revision requires browser-qa or publish-screenshots and a full commit SHA');
+  if (v['defer-verification'] && (cmd !== 'retry' || !v.revision))
+    throw Error('--defer-verification requires retry and --revision SHA');
+  if (v.revision !== undefined && ((!['browser-qa', 'publish-screenshots'].includes(cmd) && !v['defer-verification']) ||
+      !/^[a-f0-9]{40}$/.test(v.revision))) throw Error('Expected a full commit SHA for a revision-specific command.');
   if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
     (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
     throw Error('--patch FILE and --patch-base FULL-SHA must be used together with rebase');
@@ -747,7 +751,12 @@ async function main() {
           r.p.development ??= p.development;
           r.p.manualQA ??= p.manualQA;
         }
+        if (v['defer-verification'] && v.revision) {
+          await clean(r, AbortSignal.timeout(20000));
+          deferVerification(r, db, v.revision);
+        }
         if (['checks', 'handoff'].includes(r.stage) && r.head && r.approval === r.head && (
+          v['defer-verification'] || r.verificationDeferral?.head === r.head ||
           r.browserNeeded && !browserQAPassed(r) && (p.browser?.flows.length || p.browser?.external) ||
           r.checks?.some(({ status }) => status === 'blocked')
         )) {
@@ -763,6 +772,7 @@ async function main() {
           delete r.precheck;
           delete r.checksHead;
           delete r.verified;
+          if (r.verificationDeferral) delete r.verificationDeferral.checksCompleted;
           r.checksAfterSetup = true;
           r.stage = 'setup';
         }
@@ -771,6 +781,7 @@ async function main() {
           deadline: r.deadline,
           tokenBudget: r.limits.tokens,
           previous: previousStage,
+          ...(v['defer-verification'] && { verificationDeferral: r.verificationDeferral }),
         });
       }
       if (

@@ -459,6 +459,8 @@ devloop delete DEMO-123 --confirm --project demo
 If required browser QA is blocked or the worker times out, the run stays at
 `checks` with its existing code review. Fix the browser environment and retry
 that stage to run fresh verification on the same revision before GitHub Actions.
+If a review identifies acceptance criteria that require unavailable tools, choose **Defer unavailable checks** on the blocked draft and confirm the listed criteria. From the CLI, use `devloop retry TICKET --stage checks --defer-verification --revision FULL_SHA` (use `--stage implement` for an older run blocked on the generated verification mapping finding). A free-text response cannot authorize this action. Devloop retries configured checks, reports the deferred criteria as unverified in the PR and waits for manual QA on that revision. Run the missing checks separately before approving. This cannot waive failed checks, browser scenarios, implementation dependencies, or code review findings.
+
 To finish a blocked run without browser QA, use **Skip browser QA** in the dashboard or `devloop skip-browser-qa TICKET`, then retry the current stage. The PR says browser QA was skipped and nothing was verified in a browser, and criteria that depended on it move to the manual checklist.
 
 Use `browser-qa` for a standalone rerun of the saved scenario plan with the

@@ -1,5 +1,5 @@
 import type { actions } from './actions.ts';
-import { acceptanceBlocker, coverageFinding } from './acceptance.ts';
+import { acceptanceBlocker, checksComplete, coverageFinding } from './acceptance.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
 import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
@@ -215,6 +215,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       if (r.stage === 'implement') {
         r.approval = undefined;
         r.verified = undefined;
+        delete r.verificationDeferral;
         await a.implement();
         db.save(r, 'implementation_result', {
           base: r.base,
@@ -251,6 +252,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         });
       }
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
+      if (failed.length && r.verificationDeferral?.head === r.head)
+        throw new Human('Configured checks failed. Fix them before manual QA: ' + failed.map(c => c.name).join(', '));
       if (failed.length) return fix(r, JSON.stringify(failed), 'check');
       const blocker = acceptanceBlocker(r);
       if (blocker) throw new Infrastructure(blocker);
@@ -258,18 +261,23 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         throw new Infrastructure('Browser QA is unverified for this revision. Retry verification after resolving the browser blocker.');
       if (!r.checks.some(({ exit }) => exit !== null))
         throw new Human('No verification commands completed');
-      r.verified = r.head;
+      if (r.verificationDeferral && r.verificationDeferral.head === r.head) {
+        r.verificationDeferral.checksCompleted = true;
+        if (!checksComplete(r)) throw new Infrastructure('Configured checks remain incomplete. Resolve them before manual QA.');
+      } else r.verified = r.head;
       return 'publish';
     }
     case 'publish':
-      if (!r.head || r.head !== r.verified || r.head !== r.approval)
+      if (!r.head || !checksComplete(r) || r.head !== r.approval)
         throw new Human('Missing revision-bound evidence');
       r.pr = await a.publish();
       // Commits pushed to the branch outside Devloop are adopted without review or tests, so review them first.
-      if (r.head !== r.verified || r.head !== r.approval) return 'review';
+      if (!checksComplete(r) || r.head !== r.approval) return 'review';
       return 'ci';
     case 'ci': {
       const failure = await a.ci();
+      if (failure && r.verificationDeferral && r.verificationDeferral.head === r.head)
+        throw new Human('CI failed on the deferred revision. Resolve the failure before manual QA.');
       if (failure) return fix(r, failure, 'ci');
       return 'teardown';
     }
@@ -278,12 +286,14 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return r.pr ? 'handoff' : 'publish';
     case 'handoff': {
       // A run stopped here by an adopted, unreviewed head resumes through review instead of blocking again.
-      if (r.head && (r.head !== r.approval || r.head !== r.verified)) return 'review';
+      if (r.head && (r.head !== r.approval || !checksComplete(r))) return 'review';
       const hold = (r.p.manualQA ?? !!r.p.development) && r.manualApproval !== r.head;
       await a.handoff(hold);
       if (hold) {
         r.status = 'awaiting_manual_qa';
-        r.reason = 'Review the tested revision before marking the PR ready.';
+        r.reason = r.verificationDeferral && r.verificationDeferral.head === r.head
+          ? 'Verify the deferred criteria manually before approval: ' + r.verificationDeferral.criteria.join(', ')
+          : 'Review the tested revision before marking the PR ready.';
         return 'handoff';
       }
       return 'done';

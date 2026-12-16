@@ -172,6 +172,7 @@ export interface Run {
   approval?: string;
   reviewedHead?: string;
   verified?: string;
+  verificationDeferral?: { head: string; criteria: string[]; at: string; checksCompleted?: boolean };
   checksHead?: string;
   review?: Review;
   checks?: Check[];

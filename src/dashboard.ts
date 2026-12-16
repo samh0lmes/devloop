@@ -25,6 +25,7 @@ import {
   ticketKey,
 } from './config.ts';
 import { Store, type Run } from './state.ts';
+import { deferrableCriteria } from './acceptance.ts';
 import { controlVersion, show } from './status.ts';
 import { privateJSON, protectProject } from './redact.ts';
 import { feedbackImageType } from './feedback-image.ts';
@@ -40,7 +41,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve', 'skip-browser-qa', 'browser-qa']),
+  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -144,6 +145,7 @@ function summary(r: Run, db: Store) {
     limits: r.limits,
     limitStop: r.limitStop,
     resumeAdvice: resumeAdvice(r, review),
+    deferrable: deferrableCriteria(r, db),
     rounds: r.rounds,
     latestReview: review && {
       round: review.round,
@@ -419,6 +421,11 @@ export function dashboardServer(root: string) {
         if (b.action === 'delete') {
           if (!b.confirmed) throw Error('Confirm deletion before continuing.');
           args.push('--confirm');
+        }
+        if (b.action === 'defer-verification') {
+          if (!b.confirmed || !r.head || r.status !== 'blocked') throw Error('Confirm the verification deferral.');
+          command = 'retry';
+          args.push('--stage', r.stage, '--defer-verification', '--revision', r.head);
         }
         if (b.action === 'resume' && r.status === 'blocked') {
           command = 'retry';

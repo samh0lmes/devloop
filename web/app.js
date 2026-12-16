@@ -427,6 +427,11 @@ function buildCard(r) {
       button('Save instructions', () => answer(false)),
       button('Budgets & details', () => details(r), 'link'),
     );
+    if (r.deferrable?.length) row.append(button('Defer unavailable checks', () => {
+      if (confirm('Leave these criteria unverified on ' + r.head.slice(0, 8) + '? ' +
+          r.deferrable.join(', ') + '. Devloop will retry configured checks and require manual QA before readiness.'))
+        control(r, 'defer-verification', { confirmed: true });
+    }));
     const link = renderPR(r);
     if (link) row.append(link);
     d.append(row);
