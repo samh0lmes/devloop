@@ -271,6 +271,145 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       verificationMode(r, entry) !== 'runner').flatMap(({ checks }) => checks));
     return r.p.checks.filter(({ name }) => !deferred.has('check:' + name));
   }
+  async function verifyChecks(prior: Check[] | undefined, { browserOnly = false }: { browserOnly?: boolean }) {
+    if (!browserOnly) {
+      r.phase = 'tests';
+      db.save(r, 'verification_phase', { phase: r.phase });
+    }
+    await clean(r, s);
+    const result = browserOnly ? [] : await runChecks(r.p.checks, prior);
+    if (!browserOnly) await clean(r, s);
+    const plan = r.review?.browserScenarios ?? [];
+    const deferred = deferredBrowserScenarios(r);
+    const provider = providerBrowserScenarios(r);
+    const independentPlan = plan.filter(({ id }) => !deferred.has(id));
+    r.browserNeeded = browserOnly || browserApplies(
+      r,
+      (
+        await git(['diff', '--name-only', r.base!, r.head!], s, work(r))
+      ).split('\n'),
+    );
+    const browser = r.p.browser;
+    const redact = browserRedactor(r.p, r.project);
+    const artifactsRoot = join(r.dir, 'artifacts');
+    mkdirSync(artifactsRoot, { recursive: true, mode: 0o700 });
+    const directory = mkdtempSync(join(artifactsRoot, 'qa-'));
+    const screenshots = join(directory, 'screenshots');
+    r.qaArtifacts = { head: r.head!, directory, images: [], issues: [] };
+    delete r.qaAssessment;
+    r.browserEvidence = r.browserNeeded
+      ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
+      : undefined;
+    if (r.browserEvidence && !browser?.flows.length && !browser?.external) {
+      const reason = 'No browser flow is configured.';
+      r.browserEvidence.issues.push(reason);
+      result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: reason });
+    }
+    if (
+      r.browserNeeded &&
+      (browser?.flows.length || browser?.external) &&
+      (independentPlan.length > 0 || plan.length === 0) &&
+      result.every((c) => c.exit === null || c.exit === 0)
+    ) {
+      const flows = browser.flows.map((cmd) =>
+        cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
+      );
+      if (!browserOnly) {
+        r.phase = 'browser';
+        db.save(r, 'verification_phase', { phase: r.phase });
+      }
+      mkdirSync(screenshots, { mode: 0o700 });
+      let qa;
+      try {
+        qa = browser.external ? await runExternalBrowser(r, independentPlan, directory, redact, s) : await browserContainer(r, [
+          'node',
+          '/opt/devloop/src/browser-worker.ts',
+          JSON.stringify({
+            start: browser.start,
+            readyUrl: browser.readyUrl,
+            prepare: browser.isolated?.prepare,
+            servicePorts: browser.isolated?.services.map(({ port }) => port),
+            flows,
+            scenarios: independentPlan,
+          }),
+        ], s, screenshots);
+      } catch (error) {
+        if (!(error instanceof Infrastructure) || s.aborted) throw error;
+        const reason = redact(error.message).slice(-1000);
+        r.browserEvidence = assessBrowserEvidence(r.head!, plan, '', redact, deferred, provider);
+        r.browserEvidence.attempted = true;
+        r.browserEvidence.issues.push(reason);
+        for (const scenario of r.browserEvidence.scenarios) {
+          if (scenario.status === 'unverified') Object.assign(scenario, { status: 'blocked', observed: reason });
+        }
+        result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: reason });
+        writeFileSync(join(directory, 'browser.log'), reason, { mode: 0o600 });
+      }
+      await clean(r, s);
+      if (qa) {
+        writeFileSync(join(directory, 'browser.log'), redact(qa.out + '\n' + qa.err), { mode: 0o600 });
+        r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact, deferred, provider);
+        if ('deploymentHead' in qa && typeof qa.deploymentHead === 'string')
+          r.browserEvidence.deploymentHead = qa.deploymentHead;
+        r.browserEvidence.attempted = true;
+        if (!r.browserEvidence.issues.length)
+          r.qaArtifacts = collectScreenshots(r.head!, directory, qa.out, r.browserEvidence);
+        discardScreenshots(r);
+        const failures = r.browserEvidence.scenarios.filter(
+          ({ status }) => status === 'failed',
+        );
+        // Partial passes from an interrupted worker are evidence for diagnosis, not approval.
+        if (qa.code)
+          r.browserEvidence.issues.push(qa.code === 124
+            ? 'The browser worker timed out.' : 'The browser worker exited ' + qa.code + '.');
+        const diagnostic = redact((qa.out + '\n' + qa.err).slice(-10000));
+        if (failures.length) {
+          const output = (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000);
+          result.push({ name: 'Browser QA', exit: qa.code || 1, output });
+        } else if (
+          r.browserEvidence.issues.length === 0 &&
+          independentPlan.length > 0 &&
+          r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
+        ) {
+          result.push({ name: deferred.size ? 'Independent browser QA' : 'Browser QA', exit: 0, output: diagnostic });
+          if (r.qaAgent && !browserOnly) {
+            threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
+            if (r.qaThread?.head !== r.head) delete r.qaThread;
+            const turn = r.qaThread?.turn ?? r.turns + 1;
+            r.turns++;
+            db.save(r, 'reserve_agent_turn', { turn: r.turns, head: r.head, role: 'qa' });
+            const assessment = qaAssessment.parse((await agent(
+              'qa', r.models.qa, 'qa-' + turn,
+              qaPrompt(r),
+              r.qaThread?.id,
+              (id) => { r.qaThread = { id, turn, head: r.head! }; },
+            )).value);
+            r.qaAssessment = { head: r.head!, ...assessment };
+            delete r.qaThread;
+            db.save(r, 'qa_assessment', r.qaAssessment);
+            result.push({
+              name: 'Browser evidence assessment',
+              exit: assessment.findings.length ? 1 : 0,
+              output: [...assessment.findings, ...assessment.notes].map(redact).join('\n'),
+            });
+          }
+        } else {
+          result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: diagnostic });
+        }
+      }
+    }
+    const recorded = new Set(result.map(({ name }) => name));
+    for (const c of browserOnly ? [] : r.p.checks) {
+      if (!recorded.has(c.name)) result.push({ name: c.name, exit: null, status: 'skipped',
+        command: c.argv, output: 'An earlier check failed.' });
+    }
+    writeFileSync(join(directory, 'verification.json'), JSON.stringify({
+      head: r.head, checks: result, browser: r.browserEvidence, screenshots: r.qaArtifacts,
+      acceptance: acceptanceVerification(browserOnly ? r : { ...r, checksHead: r.head, checks: result }),
+    }, null, 2), { mode: 0o600 });
+    return result;
+  }
+
   async function checkVerificationRunner() {
     const changed =
       r.head && r.base && r.head !== r.base
@@ -509,143 +648,13 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       await clean(r, s);
       return result;
     }),
-    checks: (prior?: Check[], { browserOnly = false } = {}) => verification(async () => {
-      if (!browserOnly) {
-        r.phase = 'tests';
-        db.save(r, 'verification_phase', { phase: r.phase });
+    // Browser screenshots are temporary, so remove them however the stage ends: pass, fail, error or cancel.
+    checks: (prior?: Check[], options: { browserOnly?: boolean } = {}) => verification(async () => {
+      try {
+        return await verifyChecks(prior, options);
+      } finally {
+        discardScreenshots(r);
       }
-      await clean(r, s);
-      const result = browserOnly ? [] : await runChecks(r.p.checks, prior);
-      if (!browserOnly) await clean(r, s);
-      const plan = r.review?.browserScenarios ?? [];
-      const deferred = deferredBrowserScenarios(r);
-      const provider = providerBrowserScenarios(r);
-      const independentPlan = plan.filter(({ id }) => !deferred.has(id));
-      r.browserNeeded = browserOnly || browserApplies(
-        r,
-        (
-          await git(['diff', '--name-only', r.base!, r.head!], s, work(r))
-        ).split('\n'),
-      );
-      const browser = r.p.browser;
-      const redact = browserRedactor(r.p, r.project);
-      const artifactsRoot = join(r.dir, 'artifacts');
-      mkdirSync(artifactsRoot, { recursive: true, mode: 0o700 });
-      const directory = mkdtempSync(join(artifactsRoot, 'qa-'));
-      const screenshots = join(directory, 'screenshots');
-      r.qaArtifacts = { head: r.head!, directory, images: [], issues: [] };
-      delete r.qaAssessment;
-      r.browserEvidence = r.browserNeeded
-        ? assessBrowserEvidence(r.head!, plan, '', redact, deferred)
-        : undefined;
-      if (r.browserEvidence && !browser?.flows.length && !browser?.external) {
-        const reason = 'No browser flow is configured.';
-        r.browserEvidence.issues.push(reason);
-        result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: reason });
-      }
-      if (
-        r.browserNeeded &&
-        (browser?.flows.length || browser?.external) &&
-        (independentPlan.length > 0 || plan.length === 0) &&
-        result.every((c) => c.exit === null || c.exit === 0)
-      ) {
-        const flows = browser.flows.map((cmd) =>
-          cmd.map((arg) => arg.replaceAll('{ticket}', r.key)),
-        );
-        if (!browserOnly) {
-          r.phase = 'browser';
-          db.save(r, 'verification_phase', { phase: r.phase });
-        }
-        mkdirSync(screenshots, { mode: 0o700 });
-        let qa;
-        try {
-          qa = browser.external ? await runExternalBrowser(r, independentPlan, directory, redact, s) : await browserContainer(r, [
-            'node',
-            '/opt/devloop/src/browser-worker.ts',
-            JSON.stringify({
-              start: browser.start,
-              readyUrl: browser.readyUrl,
-              prepare: browser.isolated?.prepare,
-              servicePorts: browser.isolated?.services.map(({ port }) => port),
-              flows,
-              scenarios: independentPlan,
-            }),
-          ], s, screenshots);
-        } catch (error) {
-          if (!(error instanceof Infrastructure) || s.aborted) throw error;
-          const reason = redact(error.message).slice(-1000);
-          r.browserEvidence = assessBrowserEvidence(r.head!, plan, '', redact, deferred, provider);
-          r.browserEvidence.attempted = true;
-          r.browserEvidence.issues.push(reason);
-          for (const scenario of r.browserEvidence.scenarios) {
-            if (scenario.status === 'unverified') Object.assign(scenario, { status: 'blocked', observed: reason });
-          }
-          result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: reason });
-          writeFileSync(join(directory, 'browser.log'), reason, { mode: 0o600 });
-        }
-        await clean(r, s);
-        if (qa) {
-          writeFileSync(join(directory, 'browser.log'), redact(qa.out + '\n' + qa.err), { mode: 0o600 });
-          r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact, deferred, provider);
-          if ('deploymentHead' in qa && typeof qa.deploymentHead === 'string')
-            r.browserEvidence.deploymentHead = qa.deploymentHead;
-          r.browserEvidence.attempted = true;
-          if (!r.browserEvidence.issues.length)
-            r.qaArtifacts = collectScreenshots(r.head!, directory, qa.out, r.browserEvidence);
-          discardScreenshots(r);
-          const failures = r.browserEvidence.scenarios.filter(
-            ({ status }) => status === 'failed',
-          );
-          // Partial passes from an interrupted worker are evidence for diagnosis, not approval.
-          if (qa.code)
-            r.browserEvidence.issues.push(qa.code === 124
-              ? 'The browser worker timed out.' : 'The browser worker exited ' + qa.code + '.');
-          const diagnostic = redact((qa.out + '\n' + qa.err).slice(-10000));
-          if (failures.length) {
-            const output = (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000);
-            result.push({ name: 'Browser QA', exit: qa.code || 1, output });
-          } else if (
-            r.browserEvidence.issues.length === 0 &&
-            independentPlan.length > 0 &&
-            r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
-          ) {
-            result.push({ name: deferred.size ? 'Independent browser QA' : 'Browser QA', exit: 0, output: diagnostic });
-            if (r.qaAgent && !browserOnly) {
-              threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
-              if (r.qaThread?.head !== r.head) delete r.qaThread;
-              const turn = r.qaThread?.turn ?? r.turns + 1;
-              r.turns++;
-              db.save(r, 'reserve_agent_turn', { turn: r.turns, head: r.head, role: 'qa' });
-              const assessment = qaAssessment.parse((await agent(
-                'qa', r.models.qa, 'qa-' + turn,
-                qaPrompt(r),
-                r.qaThread?.id,
-                (id) => { r.qaThread = { id, turn, head: r.head! }; },
-              )).value);
-              r.qaAssessment = { head: r.head!, ...assessment };
-              delete r.qaThread;
-              db.save(r, 'qa_assessment', r.qaAssessment);
-              result.push({
-                name: 'Browser evidence assessment',
-                exit: assessment.findings.length ? 1 : 0,
-                output: [...assessment.findings, ...assessment.notes].map(redact).join('\n'),
-              });
-            }
-          } else {
-            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: diagnostic });
-          }
-        }
-      }
-      const recorded = new Set(result.map(({ name }) => name));
-      for (const c of browserOnly ? [] : r.p.checks) {
-        if (!recorded.has(c.name)) result.push({ name: c.name, exit: null, status: 'skipped',
-          command: c.argv, output: 'An earlier check failed.' });
-      }
-      writeFileSync(join(directory, 'verification.json'), JSON.stringify({
-        head: r.head, checks: result, browser: r.browserEvidence, screenshots: r.qaArtifacts,
-        acceptance: acceptanceVerification(browserOnly ? r : { ...r, checksHead: r.head, checks: result }),
-      }, null, 2), { mode: 0o600 });
-      return result;
     }),
     ci: () => checkCI(r, db, s),
     handoff: (hold?: boolean) => handoff(r, s, hold),

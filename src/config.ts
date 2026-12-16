@@ -159,7 +159,7 @@ export const projectSchema = z.strictObject({
     name: z.string().min(1),
     argv,
     // Run on this machine instead of in the verification image, for example a remote
-    // runner such as `cocam blinc lint`. {changed} expands to the changed files, and
+    // runner such as `my-remote-lint`. {changed} expands to the changed files, and
     // {pr}, {head}, {branch} and {ticket} are substituted.
     host: z.boolean().optional(),
     // Set false for a check that should only run after review (for example a slow suite).

@@ -7,3 +7,6 @@ auth.json
 *.jsonl
 test-results/
 playwright-report/
+/config.json
+artifacts/
+*.log

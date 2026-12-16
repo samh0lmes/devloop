@@ -19,6 +19,10 @@ If the project repository contains .devloop/SETUP.md, read it and follow its
 project-specific setup (image, checks, browser QA, guidance files) in addition
 to this prompt. Do not copy another person's private config; use it only as a
 reference and substitute my own paths, GitHub account and environment variables.
+If I give you an organization-specific setup guide, follow it as well. Where it
+conflicts with this prompt or with the README's local browser environment
+instructions (for example, an external browser environment), the guide takes
+precedence.
 
 Check Node, Git, Docker, gh, and the coding agent I want to use. Reuse the
 existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
@@ -324,7 +328,7 @@ DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desk
 ```
 
 The PR description follows the project's template: Description, Reason/Reference,
-Testing (Blinc environment link, browser QA, acceptance and checks), Known issues
+Testing (preview environment link, browser QA, acceptance and checks), Known issues
 and an AI attribution line. Progress, review round counts, agent continuation
 prompts and run metadata stay in the dashboard under **Progress & handoff**.
 
@@ -498,6 +502,8 @@ Everything here is optional and lives in the private project config unless noted
 | `devloop run --base BRANCH` | Starts from and targets a branch other than the project default, for stacked work. Also a New Run field. |
 
 ## Browser QA sign-in
+
+External browser QA currently requires the Claude provider for the QA agent, even when another provider implements and reviews the ticket. The QA agent cannot run page scripts, so it checks what the accessibility snapshot shows and may not be able to read raw attributes.
 
 Devloop signs in to the environment under test itself, with Playwright, and never gives a password, cookie or session token to a model. `browser.external.login` names the environment variables holding the test account's email and password (`defaults` is an optional fallback in the private config, which stays owner-only; `devloop doctor` flags a looser file), and `login.form` gives the sign-in page path, the three selectors and the path pattern that means "still signing in". Before each scenario Devloop signs in, saves the browser session to a private temporary file, starts the Playwright MCP server with it, and deletes the file afterwards. The QA agent only sees an already signed-in browser.
 

@@ -48,13 +48,13 @@ test('the PR description carries reviewer content only and no orchestration meta
   assert.doesNotMatch(body(fixture(false), true), orchestrationText);
 });
 
-test('Testing links the Blinc environment for manual verification', () => {
+test('Testing links the preview environment for manual verification', () => {
   const r = fixture();
   r.pr = 'https://github.com/example/demo/pull/12';
   r.p.browser = { paths: [], labels: [], start: [], flows: [],
     external: { url: 'https://app-{pr}.example.test', ready: { path: '/', timeoutSeconds: 60 }, prepare: [] } } as never;
-  assert.match(body(r), /## Testing[\s\S]*Test environment: \[Blinc environment\]\(https:\/\/app-12\.example\.test\/?\)/);
-  assert.match(body(r, true), /Test environment: \[Blinc environment\]/);
+  assert.match(body(r), /## Testing[\s\S]*Test environment: \[Preview environment\]\(https:\/\/app-12\.example\.test\/?\)/);
+  assert.match(body(r, true), /Test environment: \[Preview environment\]/);
 });
 
 test('orchestration progress and handoff are available to the dashboard', () => {
