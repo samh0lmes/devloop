@@ -20,11 +20,34 @@ export const dependency = z.strictObject({
 });
 export type Dependency = z.infer<typeof dependency>;
 const browserScenarioId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const acceptanceCriterion = z.strictObject({
+  id: browserScenarioId,
+  outcome: z.string().trim().min(1).max(400),
+});
+const verificationReference = z.strictObject({
+  kind: z.enum(['check', 'browser']),
+  name: z.string().trim().min(1).max(200),
+  assertion: z.string().trim().min(1).max(400),
+});
+const reviewedCriterion = acceptanceCriterion.extend({
+  verification: z.array(verificationReference),
+  gap: z.string().trim().min(1).max(400).nullable(),
+});
+export type ReviewedCriterion = z.infer<typeof reviewedCriterion>;
+const manualQAItem = z.strictObject({
+  id: browserScenarioId,
+  action: z.string().trim().min(1).max(240),
+  expected: z.string().trim().min(1).max(240),
+  kind: z.enum(['product', 'functional-exception']).optional(),
+  criterionId: browserScenarioId.nullish(),
+  reason: z.string().trim().min(1).max(400).nullish(),
+});
 const browserScenarios = z.array(
   z.strictObject({
     id: browserScenarioId,
     steps: z.string().trim().min(1).max(500),
     expected: z.string().trim().min(1).max(500),
+    screenshot: z.boolean().optional(),
   }),
 );
 export type BrowserScenario = z.infer<typeof browserScenarios>[number];
@@ -68,11 +91,8 @@ export const review = z.strictObject({
   resolved: z.array(findingVerdict).optional(),
   humanQA: z.array(z.string()),
   prSummary: z.array(z.string().trim().min(1).max(300)).min(2).max(4).nullish(),
-  manualQA: z.array(z.strictObject({
-    id: browserScenarioId,
-    action: z.string().trim().min(1).max(240),
-    expected: z.string().trim().min(1).max(240),
-  })).max(8).nullish(),
+  manualQA: z.array(manualQAItem).max(8).nullish(),
+  acceptanceCriteria: z.array(reviewedCriterion).optional(),
   browserScenarios: browserScenarios.optional(),
 });
 export const fileOp = z.strictObject({
@@ -86,6 +106,7 @@ export const implementation = z.strictObject({
   humanInput: humanQuestion.nullable().optional(),
   decisions: z.array(z.string()),
   limitations: z.array(z.string()),
+  acceptanceCriteria: z.array(acceptanceCriterion).optional(),
   dependencies: z.array(z.union([dependency, z.string()])).optional(),
   browserScenarios: browserScenarios.optional(),
   fileOps: z.array(fileOp).max(200).optional(),
@@ -100,7 +121,11 @@ export type WorkerRole = 'implementation' | 'review' | 'qa';
 export function resultContract(role: WorkerRole) {
   if (role === 'qa') return qaAssessment;
   if (role === 'review') return review.required().extend({
-    prSummary: review.shape.prSummary, manualQA: review.shape.manualQA, resolved: review.shape.resolved,
+    prSummary: review.shape.prSummary, resolved: review.shape.resolved,
+    manualQA: z.array(manualQAItem.required().extend({
+      criterionId: browserScenarioId.nullable(),
+      reason: z.string().trim().min(1).max(400).nullable(),
+    })).max(8).nullable(),
   });
   return implementation.required().extend({ commitMessage: implementation.shape.commitMessage });
 }

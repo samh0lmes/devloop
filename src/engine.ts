@@ -1,4 +1,5 @@
 import type { actions } from './actions.ts';
+import { acceptanceBlocker, coverageFinding } from './acceptance.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
 import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
@@ -235,9 +236,13 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         saved.decisionCount === undefined ||
         saved.decisionCount === (r.decisions?.length ?? 0)
       );
-      if (resumed) r.checks = saved.results;
+      if (resumed) {
+        r.checks = saved.results;
+        r.checksHead = r.head;
+      }
       else {
         r.checks = await a.checks(r.precheck?.head === r.head ? r.precheck?.results : undefined);
+        r.checksHead = r.head;
         db.save(r, 'checks', {
           base: r.base,
           head: r.head,
@@ -247,6 +252,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       }
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
       if (failed.length) return fix(r, JSON.stringify(failed), 'check');
+      const blocker = acceptanceBlocker(r);
+      if (blocker) throw new Infrastructure(blocker);
       if (r.checks.some(({ name, status }) => name === 'Browser QA' && status === 'blocked'))
         throw new Infrastructure('Browser QA is unverified for this revision. Retry verification after resolving the browser blocker.');
       if (!r.checks.some(({ exit }) => exit !== null))
@@ -287,6 +294,18 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
 function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['completedReviews']>[number]): Stage {
   const verdict = r.review!;
   const decisionCount = r.decisions?.length ?? 0;
+  const sameDecisions = previous && ((previous.decisionCount ?? 0) === decisionCount ||
+    canReuseDeferralCheckpoint(r, previous.decisionCount ?? 0, reviewPrerequisites(verdict)));
+  if (!verdict.humanInput && sameDecisions) {
+    const scenarios = verdict.browserScenarios ?? [];
+    const ids = new Set(scenarios.map(({ id }) => id));
+    const omitted = previous.result.browserScenarios?.filter(({ id }) => !ids.has(id));
+    if (omitted?.length) verdict.browserScenarios = [...scenarios, ...omitted];
+  }
+  if (!verdict.humanInput) {
+    const finding = coverageFinding(r, (previous?.decisionCount ?? 0) === decisionCount ? previous?.result.acceptanceCriteria : undefined);
+    if (finding) verdict.findings.push(finding);
+  }
   const tracking = reconcileFindings(r, verdict, r.rounds);
   const retry = !!r.verificationRetry;
   r.verificationRetry = false;
@@ -296,13 +315,6 @@ function finalizeReview(r: Run, db: Store, previous?: ReturnType<Store['complete
     next = applyReview(r);
   } catch (error) {
     stop = error; // Save the verdict first so a resume does not pay for the review again.
-  }
-  if (!r.pendingInput && previous && ((previous.decisionCount ?? 0) === decisionCount ||
-      canReuseDeferralCheckpoint(r, previous.decisionCount ?? 0, reviewPrerequisites(verdict)))) {
-    const scenarios = verdict.browserScenarios ?? [];
-    const ids = new Set(scenarios.map(({ id }) => id));
-    const omitted = previous.result.browserScenarios?.filter(({ id }) => !ids.has(id));
-    if (omitted?.length) verdict.browserScenarios = [...scenarios, ...omitted];
   }
   if (!r.pendingInput) delete r.reviewThread;
   db.save(r, r.pendingInput ? 'review_response' : 'review', {

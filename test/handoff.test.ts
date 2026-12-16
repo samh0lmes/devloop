@@ -90,6 +90,13 @@ test('handoff gates on current QA and CI, then assigns the PR when the reviewer 
   await assert.rejects(check, /Configured verification is blocked/);
   assert.equal(JSON.parse(readFileSync(data, 'utf8')).isDraft, true);
   r.checks = [];
+  r.review!.acceptanceCriteria = [{
+    id: 'invoice-access', outcome: 'Members can only see authorized invoices.',
+    gap: 'No independent authorization evidence.', verification: [],
+  }];
+  await assert.rejects(check, /invoice-access \(unverified\)/);
+  assert.equal(JSON.parse(readFileSync(data, 'utf8')).isDraft, true);
+  delete r.review!.acceptanceCriteria;
   p.github.reviewer = 'bot';
   await check();
   assert.equal(r.reviewerRequested, undefined);

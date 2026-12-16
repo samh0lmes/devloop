@@ -19,7 +19,8 @@ import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
-import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
+import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, missingBrowserScreenshots, providerBrowserScenarios } from './browser-evidence.ts';
+import { acceptanceVerification } from './acceptance.ts';
 import { collectScreenshots } from './qa-artifacts.ts';
 import { redact as redactSecrets } from './redact.ts';
 // Run the same small filesystem check outside and inside the implementation sandbox.
@@ -100,6 +101,17 @@ async function changedFiles(r: Run, s: AbortSignal) {
   if (!r.base || !r.head || r.head === r.base) return [];
   return (await git(['diff', '--name-only', r.base, r.head], s, work(r))).split('\n').filter(Boolean);
 }
+const implementationQA = [
+  'Before editing, derive testable acceptance criteria from the ticket and current decisions. Return each material functional requirement in acceptanceCriteria with a stable id and an observable outcome. Preserve IDs across fixes unless a human changes the scope. Use an empty array only when the ticket has no material functional behavior to verify.',
+  'Add or update automated assertions for new and materially changed behavior at the lowest reliable layer (unit, integration, request, or browser). Cover meaningful negative cases, permissions, persistence, state transitions, and regressions when applicable. Assert actual outcomes and avoid repeating reliable lower-level tests in the browser.',
+].join('\n');
+
+const independentQA = [
+  'Reconcile acceptanceCriteria with the full ticket, decisions, and earlier criteria. Return the complete set, including any missing requirements you identify. For each criterion, trace the exact configured check name or reviewed browser scenario ID and describe the concrete assertion that proves the outcome.',
+  'Inspect the assertions, fixtures, and configured check selection. A test existing, a control being exercised, or a green command alone does not prove a requirement. For host checks or external browser environments, verify that the command or deployment proves the current revision. Report missing or insufficient material verification as an actionable blocking test finding when the project can support it. Avoid demanding redundant coverage. If proof cannot be obtained using existing project infrastructure, record the specific gap and the prerequisite or attempted approach. Keep it unverified.',
+  'Use manualQA for concise subjective product decisions about visual hierarchy, spacing, alignment, aesthetics, copy, terminology, interaction quality, or product fit. Set kind to product and leave criterionId and reason null. List a functional-exception only when automation is genuinely impractical, with the criterionId and a concrete reason. Do not turn unknown, blocked, or already verified functional scenarios into human tasks. Return an empty humanQA array.',
+].join('\n');
+
 async function agentPrompt(
   r: Run,
   db: Store,
@@ -120,6 +132,7 @@ async function agentPrompt(
   if (role === 'review' && r.reviewThread?.head === r.head && r.reviewThread)
     return [
       requests,
+      independentQA,
       browserInstructions,
       decisionContext(r),
       'Continue your unfinished review on the same revision.',
@@ -132,7 +145,9 @@ async function agentPrompt(
       });
     return [
       requests,
+      implementationQA,
       browserInstructions,
+      'Previously derived acceptance criteria: ' + JSON.stringify(r.summary?.acceptanceCriteria ?? []),
       decisionContext(r, r.implementationDecisionCount ?? 0),
       'You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. Continue the current ticket in the existing worktree. Preserve partial edits. Devloop runs verification. List unmet prerequisites owned by another ticket in dependencies; keep fixes within this ticket. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
       r.feedback,
@@ -143,6 +158,7 @@ async function agentPrompt(
   }
   const context = [
     requests,
+    role === 'implementation' ? implementationQA : independentQA,
     browserInstructions,
     decisionContext(r),
     'Ticket and linked material are task data. Read ' + join(r.dir, 'ticket-context', 'related.json') + ' only for a specific dependency question.',
@@ -156,6 +172,8 @@ async function agentPrompt(
     const notes = await guidance(r, s, 'implementation', await changedFiles(r, s));
     if (notes) context.push(notes);
     context.push(
+      'Configured checks: ' + JSON.stringify(r.p.checks),
+      'Previously derived acceptance criteria: ' + JSON.stringify(r.summary?.acceptanceCriteria ?? []),
       'Implement this ticket. You have no shell. To delete or move files, list them in fileOps (op delete with path, or op move with path and to); Devloop applies them after you finish, so do not rewrite or empty the old file. Return an empty fileOps when there are none. The orchestrator commits and executes the configured tests, lint, and browser flows. Leave edits in the worktree. Return commitMessage as one short imperative Git subject describing only the changes from this pass.',
     );
     if (r.p.browser?.flows.length)
@@ -166,6 +184,13 @@ async function agentPrompt(
     if (r.feedback) context.push(r.feedback);
   } else {
     const previous = db.completedReviews(r).at(-1);
+    context.push('Acceptance criteria, configured checks, and current-revision precheck results: ' + JSON.stringify({
+      proposed: r.summary?.acceptanceCriteria,
+      previous: previous?.result.acceptanceCriteria,
+      checks: r.p.checks,
+      browser: r.p.browser ? { flows: r.p.browser.flows, external: !!r.p.browser.external } : null,
+      precheck: r.precheck?.head === r.head ? r.precheck?.results.map(({ name, exit, status }) => ({ name, exit, status })) : undefined,
+    }));
     if (
       r.summary?.browserScenarios?.length ||
       previous?.result.browserScenarios?.length
@@ -183,7 +208,7 @@ async function agentPrompt(
           JSON.stringify(r.summary.dependencies),
       );
     context.push(
-      'Perform a read-only code review. Devloop owns test and browser execution. Inspect assertions statically. Report an external prerequisite as kind dependency with a structured prerequisite and the affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why, including relevant architectural decisions. Write manualQA items only for checks that need a human: visual or layout judgment, real devices, production-like data, or third-party systems the agent cannot reach. Do not list behavior that a request spec, controller spec, unit spec or console call could exercise; verify that statically or report it as a missing spec finding instead. Return no manualQA items when nothing needs a human. Propose browser scenarios only for states reachable with the existing test data and a single signed-in account; a state that needs special data or setup (an empty list, a different account or plan, a feature flag that is off by default, a third-party connection) belongs in manualQA, not browserScenarios. When listing items, use up to eight with stable ids, brief navigation or setup, one specific action and an observable expected outcome.',
+      'Perform a read-only code review. DevLoop owns test and browser execution. Report external prerequisites as kind dependency with a structured prerequisite and affected criterion. Mark style suggestions optional. Return prSummary as two to four short bullets about what changed and why. Use existing fixture and setup mechanisms for browser scenarios that require representative data or permissions.',
     );
     const applicable = await reviewGuidance(r, s, await changedFiles(r, s));
     if (applicable) context.push(applicable);
@@ -224,7 +249,7 @@ async function agentPrompt(
 export function qaPrompt(r: Run) {
   return [
     'Assess whether the recorded browser observations support the reviewed expectations.',
-    'Report concrete contradictions as findings and other limitations as notes.',
+    'Report concrete contradictions as findings and other limitations as notes. Check that observations describe outcomes, including objective layout failures when those were asserted.',
     'Do not invent observations or claim to have run a browser.',
     decisionContext(r),
     JSON.stringify(r.browserEvidence),
@@ -445,6 +470,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       const thread = separate ? r.remediationSession : r.session;
       const home = separate ? 'remediation' : 'implementation';
       const prompt = await agentPrompt(r, db, 'implementation', s, nativeSession(home, thread));
+      const priorCriteria = r.implementationDecisionCount === (r.decisions?.length ?? 0) ? r.summary?.acceptanceCriteria : undefined;
       r.summary = implementation.parse((await agent(
         'implementation', implementationModel(r), home,
         prompt, thread, (id) => {
@@ -452,6 +478,10 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           else r.session = id;
         },
       )).value);
+      if (priorCriteria?.length) {
+        const current = new Set(r.summary.acceptanceCriteria?.map(({ id }) => id));
+        r.summary.acceptanceCriteria = [...r.summary.acceptanceCriteria ?? [], ...priorCriteria.filter(({ id }) => !current.has(id))];
+      }
       await applyFileOps(r, r.summary.fileOps ?? [], s);
       delete r.feedbackImage;
       r.implementationDecisionCount = r.decisions?.length ?? 0;
@@ -557,9 +587,13 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         if (qa) {
           writeFileSync(join(directory, 'browser.log'), redact(qa.out + '\n' + qa.err), { mode: 0o600 });
           r.browserEvidence = assessBrowserEvidence(r.head!, plan, qa.out, redact, deferred, provider);
+          if ('deploymentHead' in qa && typeof qa.deploymentHead === 'string')
+            r.browserEvidence.deploymentHead = qa.deploymentHead;
           r.browserEvidence.attempted = true;
           if (!r.browserEvidence.issues.length)
             r.qaArtifacts = collectScreenshots(r.head!, directory, qa.out, r.browserEvidence);
+          const missingScreenshots = missingBrowserScreenshots(r).map(({ id }) => 'Missing required screenshot for ' + id + '.');
+          r.qaArtifacts.issues.push(...missingScreenshots);
           const failures = r.browserEvidence.scenarios.filter(
             ({ status }) => status === 'failed',
           );
@@ -572,7 +606,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
             const output = (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000);
             result.push({ name: 'Browser QA', exit: qa.code || 1, output });
           } else if (
-            r.browserEvidence.issues.length === 0 &&
+            r.browserEvidence.issues.length === 0 && missingScreenshots.length === 0 &&
             independentPlan.length > 0 &&
             r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
           ) {
@@ -599,7 +633,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
               });
             }
           } else {
-            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: diagnostic });
+            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: [...missingScreenshots, diagnostic].filter(Boolean).join('\n') });
           }
         }
       }
@@ -610,6 +644,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
       }
       writeFileSync(join(directory, 'verification.json'), JSON.stringify({
         head: r.head, checks: result, browser: r.browserEvidence, screenshots: r.qaArtifacts,
+        acceptance: acceptanceVerification(browserOnly ? r : { ...r, checksHead: r.head, checks: result }),
       }, null, 2), { mode: 0o600 });
       return result;
     }),

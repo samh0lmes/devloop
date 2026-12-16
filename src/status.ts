@@ -1,3 +1,4 @@
+import { acceptanceVerification, humanChecklist } from './acceptance.ts';
 import { createHash } from 'node:crypto';
 import { work } from './git.ts';
 import { provisionalLimits } from './config.ts';
@@ -60,7 +61,8 @@ export function show(r: Run, db: Store) {
     models: r.models,
     reason: r.reason,
     implementationSummary: r.summary,
-    manualChecklist: r.review?.manualQA ?? r.review?.humanQA ?? [],
+    manualChecklist: humanChecklist(r),
+    acceptanceVerification: acceptanceVerification(r),
     manualApproval: r.manualApproval,
     deferredVerification: outstandingVerification(r),
     verificationArtifacts: r.qaArtifacts?.head === r.head ? r.qaArtifacts?.directory : undefined,

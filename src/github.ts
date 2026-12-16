@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Human } from './contract.ts';
+import { acceptanceBlocker } from './acceptance.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
@@ -390,6 +391,8 @@ export async function handoff(r: Run, s: AbortSignal, hold = false) {
   await publishScreenshots(r, s);
   pr = await currentPR(r, s);
   await refreshDescription(r, pr, s);
+  const blocker = acceptanceBlocker(r);
+  if (blocker) throw new Human(blocker);
   if (browserQA(r) && !browserQAPassed(r))
     throw new Human('Browser QA is unverified for this revision. Handoff withheld.');
   if (r.checks?.some(({ status }) => status === 'blocked'))

@@ -548,7 +548,19 @@ test('manual QA card opens workspace details and submits scoped feedback', {
     r.status = 'awaiting_manual_qa';
     r.stage = 'handoff';
     r.pr = 'https://github.com/example-org/example-app/pull/42';
-    r.review = { summary: 'Reviewed.', findings: [], humanQA: ['Open the loaned exhibit page.'] };
+    r.head = r.checksHead = 'reviewed-revision';
+    r.checks = [{ name: 'Request tests', exit: 0, output: 'Passed' }];
+    r.review = {
+      summary: 'Reviewed.', findings: [], humanQA: [],
+      acceptanceCriteria: [{
+        id: 'loan-access', outcome: 'Only curators can read loan details.', gap: null,
+        verification: [{ kind: 'check', name: 'Request tests', assertion: 'Visitors receive a 403 response.' }],
+      }],
+      manualQA: [
+        { id: 'copy', kind: 'product', action: 'Review the loan date copy.', expected: 'The terminology is clear.' },
+        { id: 'access', kind: 'functional-exception', criterionId: 'loan-access', action: 'Manually repeat the permission check.', expected: 'Visitors cannot read the loan.', reason: 'A fixture exception.' },
+      ],
+    };
     r.p.development = { port: 3000, readyPath: '/health', start: ['node', 'server.js'] };
     const path = join(r.dir, 'work');
     mkdirSync(path, { recursive: true });
@@ -568,7 +580,12 @@ test('manual QA card opens workspace details and submits scoped feedback', {
     await dialog.getByText(path, { exact: false }).waitFor();
     assert.equal(await dialog.getByRole('button', { name: 'Open App' }).isDisabled(), true);
     assert.equal(await dialog.getByRole('button', { name: 'Start environment' }).isEnabled(), true);
-    await dialog.getByText('Open the loaned exhibit page.', { exact: true }).waitFor();
+    await dialog.getByRole('heading', { name: 'Acceptance verification' }).waitFor();
+    await dialog.getByText('Revision reviewed-revision', { exact: true }).waitFor();
+    await dialog.getByText('Request tests · passed — Visitors receive a 403 response.', { exact: true }).waitFor();
+    await dialog.getByText('Review the loan date copy. Look for The terminology is clear.', { exact: true }).waitFor();
+    assert.equal(await dialog.getByText('Manually repeat the permission check.', { exact: false }).count(), 0);
+    assert.ok(await dialog.getByRole('button', { name: 'Approve revision' }).isEnabled());
     await dialog.getByLabel('Implementation feedback').fill('Show the loan date.');
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBKsAAAAASUVORK5CYII=', 'base64');
     await dialog.getByLabel('Attach a screenshot for Codex', { exact: false }).setInputFiles({
