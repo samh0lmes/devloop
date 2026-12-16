@@ -393,7 +393,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   }
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
   const final = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
-  assert.match(final.body, /All required browser scenarios passed/);
+  assert.match(final.body, /Passed: \d+ passed/);
   assert.match(final.body, /Human triage notes/);
   assert.doesNotMatch(final.body, /Independent review and verification are pending/);
   assert.equal(r.publishedHead, r.verified);

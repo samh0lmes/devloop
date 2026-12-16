@@ -309,19 +309,26 @@ and architecture. For checks requiring a live provider, use a separately
 configured test sandbox. A synthetic browser assertion alone cannot complete
 provider verification.
 
-Capture screenshots inside the reviewed browser flow using synthetic accounts
-and fixtures. Mask sensitive content before saving. Save up to five PNG, JPEG,
-or WebP files in `DEVLOOP_ARTIFACTS_DIR` and emit one line per image. Use the
-reviewed scenario ID and a label that describes the visible state. A scenario
-marked `screenshot: true` needs an accepted image before browser QA can pass.
-Use representative fixture data, assert visible behavior after real user
-actions, and check for objective layout defects against existing UI conventions.
+Screenshots are temporary aids for visual verification. A browser flow may
+capture up to five PNG, JPEG, or WebP images in `DEVLOOP_ARTIFACTS_DIR` and emit
+one line per image, using synthetic accounts and fixtures with sensitive content
+masked. A scenario passes on its recorded observation, not on a stored image.
+Devloop deletes the images after the browser stage and never publishes them
+unless `browser.screenshotPublisher` is configured. When a ticket explicitly
+requires screenshots as PR evidence, the reviewer sets `publishedScreenshot` on
+that acceptance criterion. Devloop leaves the criterion unverified, adds a
+manual-checklist item, and does not block the run on it.
 
 ```text
 DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desktop","file":"activity.png","sanitized":true}
 ```
 
-Screenshots stay local by default. To display them inline on a PR, optionally
+The PR description follows the project's template: Description, Reason/Reference,
+Testing (Blinc environment link, browser QA, acceptance and checks), Known issues
+and an AI attribution line. Progress, review round counts, agent continuation
+prompts and run metadata stay in the dashboard under **Progress & handoff**.
+
+To keep screenshots and display them inline on a PR, optionally
 set `browser.screenshotPublisher` in the private project config.
 
 ```json

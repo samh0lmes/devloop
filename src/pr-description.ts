@@ -3,6 +3,7 @@ import { browserQA, browserQAPassed, outstandingVerification } from './browser-e
 import { verificationMode } from './decisions.ts';
 import { acceptanceBlocker, acceptanceVerification, humanChecklist } from './acceptance.ts';
 import { redact } from './redact.ts';
+import { pullNumber } from './reviews.ts';
 import type { Run } from './state.ts';
 
 function line(value: string, max = 260) {
@@ -74,20 +75,20 @@ function nextStep(r: Run) {
   return 'Complete the DevLoop handoff.';
 }
 
-function progress(r: Run) {
+function progressNotes(r: Run) {
   const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
   const browserRequired = !!(r.browserNeeded || r.review?.browserScenarios?.length);
-  const check = (complete: boolean, label: string) => '- [' + (complete ? 'x' : ' ') + '] ' + label;
-  return [
-    check(reviewed, 'Implementation complete'),
-    check(reviewed, 'Code review rounds completed: ' + r.rounds),
-    browserRequired ? check(browserQAPassed(r), 'Browser QA completed') : '- Browser QA did not apply to this revision.',
-    '',
-    '**Next step** ' + nextStep(r),
-  ].join('\n');
+  return {
+    steps: [
+      { done: reviewed, label: 'Implementation complete' },
+      { done: reviewed, label: 'Code review rounds completed: ' + r.rounds },
+      ...(browserRequired ? [{ done: browserQAPassed(r), label: 'Browser QA completed' }] : []),
+    ],
+    next: nextStep(r),
+  };
 }
 
-function handoff(r: Run) {
+function handoffNotes(r: Run) {
   const head = r.head;
   const evidence = browserQA(r);
   const ci = r.ci?.head === head ? r.ci : undefined;
@@ -117,104 +118,102 @@ function handoff(r: Run) {
     ...(browserPending ? ['Run the pending browser scenarios locally with isolated test data and record the results.'] : []),
     'Resolve incomplete functional criteria using existing automated checks at the lowest reliable layer. Map outcomes to criterion IDs and report the tested commit, remaining blockers, and next action. Leave subjective product acceptance to the human reviewer and leave the PR open.',
   ];
-  return [list(notes), '**Prompt to give an agent**', '```text\n' + prompt.join('\n') + '\n```'].join('\n\n');
+  return { notes, prompt: prompt.join('\n') };
+}
+
+/** Orchestration metadata for the local dashboard. None of it belongs in the PR description. */
+export function orchestration(r: Run) {
+  const { notes, prompt } = handoffNotes(r);
+  return { progress: progressNotes(r), notes, prompt };
+}
+
+function environmentLink(r: Run) {
+  const template = r.p?.browser?.external?.url;
+  const number = pullNumber(r);
+  if (!template || !number) return;
+  const url = link(template.replaceAll('{pr}', String(number)).replaceAll('{branch}', r.branch ?? '')
+    .replaceAll('{head}', r.head ?? '').replaceAll('{ticket}', r.key ?? ''));
+  return url?.slice(1, -1);
+}
+
+const attribution = (r: Run) => r.models?.implementation?.provider === 'codex'
+  ? '🤖 Generated with Codex' : '🤖 Generated with [Claude Code](https://claude.com/claude-code)';
+
+function browserSummary(r: Run) {
+  const evidence = browserQA(r);
+  if (!evidence) return !r.p || r.p.browser
+    ? 'Browser QA did not apply to this change.'
+    : r.review?.browserScenarios?.length
+      ? 'Browser QA is unverified. The project needs a configured browser flow for the reviewed scenarios.'
+      : 'Browser QA is not configured for this project.';
+  const count = (status: string) => evidence.scenarios.filter((scenario) => scenario.status === status).length;
+  const counts = ['passed', 'failed', 'blocked', 'unverified'].map((status) => [status, count(status)] as const)
+    .filter(([, n]) => n).map(([status, n]) => n + ' ' + status).join(' · ') || 'no scenarios';
+  const groups = new Map<string, string[]>();
+  for (const scenario of evidence.scenarios) {
+    if (!scenario.observed) continue;
+    const observation = scenario.observed.startsWith('Deferred: ')
+      ? 'Prerequisites are listed under Known issues.' : line(scenario.observed, 240);
+    const key = scenario.status + ' · ' + observation;
+    groups.set(key, [...groups.get(key) ?? [], line(scenario.id, 70)]);
+  }
+  const observations = [...groups].sort(([a], [b]) => Number(a.startsWith('passed')) - Number(b.startsWith('passed')));
+  const displayed = observations.slice(0, 6).map(([detail, ids]) =>
+    ids.slice(0, 4).join(', ') + (ids.length > 4 ? ' and ' + (ids.length - 4) + ' more' : '') + ' — ' + detail);
+  if (observations.length > displayed.length) displayed.push('More observations are in the dashboard.');
+  for (const issue of evidence.issues.slice(0, 2)) displayed.push(line(issue));
+  return [(browserQAPassed(r) ? 'Passed: ' : 'Unverified: ') + counts + '.', ...(displayed.length ? [list(displayed)] : [])].join('\n\n');
 }
 
 function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
   const template = r.p?.prFormat === 'template';
-  let testing = false;
-  const put = (key: string, title: string, content: string) => {
-    if (!template) return entries.set(key, '## ' + title + '\n\n' + content);
-    const level = key === 'summary' ? '### Description' : key === 'reason' ? '### Reason/Reference' : '#### ' + title;
-    const lead = ['summary', 'progress', 'handoff', 'reason'].includes(key) || testing ? '' : '### Testing\n\n';
-    if (lead) testing = true;
-    return entries.set(key, lead + level + '\n\n' + content);
+  const headings: Record<string, string> = {
+    summary: 'Description', reason: 'Reason/Reference', testing: 'Testing', manual: 'Manual QA checklist', issues: 'Known issues',
+  };
+  const put = (key: string, content: string) => {
+    const title = headings[key];
+    if (!title) return entries.set(key, content);
+    const level = !template ? '## ' : key === 'manual' ? '#### ' : '### ';
+    return entries.set(key, level + title + '\n\n' + content);
   };
   const ticket = link(r.ticket?.url);
   const proposed = earlyDraft ? undefined : r.review?.prSummary;
   const summary = proposed?.length ? proposed : [r.ticket?.title ?? r.summary?.summary ?? r.key];
-  put('summary', 'Summary', [
+  put('summary', [
     ticket ? '[' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' : line(r.ticket?.title ?? r.key),
     list(summary.slice(0, 4).map((item) => line(item))),
   ].join('\n\n'));
-  put('progress', 'DevLoop progress', progress(r));
-  put('handoff', 'Handoff notes', handoff(r));
+  put('reason', ticket
+    ? 'Implements [' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' +
+      (r.ticket?.title ? ': ' + line(r.ticket.title) : '.')
+    : line(r.ticket?.title ?? r.key));
 
-  if (template)
-    put('reason', 'Reason/Reference', ticket
-      ? 'Implements [' + line(r.key ?? r.ticket?.identifier ?? 'Issue') + '](' + ticket + ')' +
-        (r.ticket?.title ? ': ' + line(r.ticket.title) : '.')
-      : line(r.ticket?.title ?? r.key));
-
+  const environment = environmentLink(r);
+  const environmentLine = environment ? 'Test environment: [Blinc environment](' + environment + ')' : undefined;
   if (earlyDraft) {
-    put('verification', 'Verification',
-      'Draft revision `' + line(r.head ?? '') + '`. Independent review and verification are pending.');
+    put('testing', [environmentLine, 'Draft revision `' + line(r.head ?? '') + '`. Independent review and verification are pending.']
+      .filter(Boolean).join('\n\n'));
+    put('attribution', attribution(r));
     return entries;
   }
-
-  const acceptance = acceptanceSection(r);
-  if (acceptance) put('acceptance', 'Acceptance verification', acceptance);
-  const evidence = browserQA(r);
-  const browserPassed = browserQAPassed(r);
-  const qa = r.head && r.qaArtifacts?.head === r.head ? r.qaArtifacts : undefined;
-  if (evidence) {
-    const images = (qa?.images ?? []).filter((image) => link(image.url));
-    const imageIssues = unique([
-      ...qa?.issues ?? [],
-      ...qa?.uploadIssues ?? [],
-      ...(!images.length && !qa?.issues.length && !qa?.uploadIssues?.length
-        ? [qa?.images.length ? 'Screenshots are saved in DevLoop and have not been published.'
-          : evidence.attempted ? 'No eligible screenshot was captured. See the browser results for setup or execution errors.' : 'No screenshot was captured because browser execution did not run.']
-        : []),
-    ]);
-    // The external browser runner captures no screenshots, so an empty section would only repeat that.
-    if (!r.p?.browser?.external || images.length || qa?.issues.length || qa?.uploadIssues?.length) put('screenshots', 'Screenshots', [
-      ...images.map(({ label, url }) => '**' + line(label) + '**\n\n![' + line(label) + '](' + link(url) + ')'),
-      ...(imageIssues.length ? [list(imageIssues.map((issue) => line(issue)))] : []),
-    ].join('\n\n'));
-
-    const count = (status: string) => evidence.scenarios.filter((scenario) => scenario.status === status).length;
-    const counts = ['passed', 'failed', 'blocked', 'unverified'].map((status) => count(status) + ' ' + status).join(' · ');
-    const groups = new Map<string, string[]>();
-    for (const scenario of evidence.scenarios) {
-      if (!scenario.observed) continue;
-      const observation = scenario.observed.startsWith('Deferred: ')
-        ? 'Prerequisites are listed under Known issues / blockers.'
-        : line(scenario.observed, 240);
-      const key = scenario.status + ' · ' + observation;
-      groups.set(key, [...groups.get(key) ?? [], line(scenario.id, 70)]);
-    }
-    const observations = [...groups].sort(([a], [b]) => Number(a.startsWith('passed')) - Number(b.startsWith('passed')));
-    const displayed = observations.slice(0, 8).map(([detail, ids]) =>
-      ids.slice(0, 4).join(', ') + (ids.length > 4 ? ' and ' + (ids.length - 4) + ' more' : '') + ' — ' + detail,
-    );
-    if (observations.length > displayed.length) displayed.push('Additional observations are in the DevLoop run details.');
-    for (const issue of evidence.issues.slice(0, 2)) displayed.push(line(issue));
-    put('browser', 'Browser QA results', [
-      '**' + counts + '**',
-      browserPassed ? 'All required browser scenarios passed on this revision.'
-        : 'Required browser scenarios remain unverified. DevLoop retains the scenario-level evidence for this run.',
-      ...(displayed.length ? [list(displayed)] : []),
-    ].join('\n\n'));
-  } else {
-    put('browser', 'Browser QA results', !r.p || r.p.browser
-      ? 'Browser QA did not apply to this change.'
-      : r.review?.browserScenarios?.length
-        ? 'Browser QA is unverified. The project needs a configured browser flow for the reviewed scenarios.'
-        : 'Browser QA is not configured for this project.');
-  }
-
-  const manual = checklist(r);
-  if (manual) put('manual', 'Manual QA checklist', manual);
 
   const exact = !!r.head && r.verified === r.head;
   const checks = exact || (r.head && r.checksHead === r.head) ? r.checks ?? [] : [];
   const ci = r.head && r.ci?.head === r.head ? r.ci : undefined;
   const ciLink = link(ci?.url);
-  put('verification', 'Verification', [
+  const report = acceptanceVerification(r);
+  const acceptance = report?.criteria.length ? list(report.criteria.map(({ id, outcome, status, gap, evidence, awaitingHuman }) => {
+    const unmet = evidence.find((entry) => entry.status !== 'passed');
+    return '**' + line(id) + '** · ' + status + ' — ' + line(outcome) +
+      (awaitingHuman ? ' (' + line(awaitingHuman) + ')' : status !== 'passed' && (gap || unmet?.reason) ? ' (' + line(gap ?? unmet!.reason!, 200) + ')' : '');
+  })) : undefined;
+  put('testing', [
+    environmentLine,
     r.head ? (exact ? 'Tested revision ' : 'Target revision ') + '`' + line(r.head) + '`.' : 'No tested revision recorded.',
-    list([
+    '**Browser QA**\n\n' + browserSummary(r),
+    ...(acceptance ? ['**Acceptance**\n\n' + acceptance] : []),
+    '**Checks**\n\n' + (list([
       ...(r.approval === r.head && r.head ? ['Static review — ' + (r.review?.summary && r.review.summary.length <= 160 ? line(r.review.summary) : 'approved')] : []),
       ...checks.filter(({ name }) => !['Browser QA', 'Independent browser QA'].includes(name)).map((check) => {
         const status = check.exit === 0 ? 'passed' : check.exit === null ? check.status ?? 'unverified' : 'failed, exit ' + check.exit;
@@ -222,13 +221,16 @@ function sections(r: Run, earlyDraft: boolean) {
         return line(check.name) + ' — ' + status + (argv ? commandLabel(argv) : '');
       }),
       ...(ciLink ? ['[GitHub Actions](' + ciLink + ') — ' + line(ci?.conclusion ?? 'pending')] : []),
-    ]),
+    ]) || 'No checks recorded.'),
   ].filter(Boolean).join('\n\n'));
+
+  const manual = checklist(r);
+  if (manual) put('manual', manual);
 
   const outstanding = outstandingVerification(r);
   const issues = unique([
     ...(acceptanceBlocker(r) ? ['Merge blocker — acceptance verification is incomplete.'] : []),
-    ...(evidence && !browserPassed ? ['Merge blocker — required browser evidence is incomplete.'] : []),
+    ...(browserQA(r) && !browserQAPassed(r) ? ['Merge blocker — required browser evidence is incomplete.'] : []),
     ...(r.p?.github.workflow && ci?.conclusion !== 'success' ? ['Merge blocker — required GitHub Actions workflow has not passed on this revision.'] : []),
     ...(checks.some(({ status }) => status === 'blocked') ? ['Merge blocker — a configured verification command could not start.'] : []),
     ...outstanding.map((entry) => {
@@ -246,31 +248,17 @@ function sections(r: Run, earlyDraft: boolean) {
       : (r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
         .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation))),
   ]);
-  if (issues.length) put('issues', 'Known issues / blockers', list(issues.slice(0, 10)));
+  if (issues.length) put('issues', list(issues.slice(0, 10)));
+  put('attribution', attribution(r));
   return entries;
 }
 
 const section = (key: string, content: string) =>
   '<!-- devloop-section:' + key + ':' + hash(content) + ' -->\n' + content + '\n<!-- /devloop-section:' + key + ' -->';
 
-export function updatePRProgress(r: Run, existing: string) {
-  const heading = r.p?.prFormat === 'template' ? '####' : '##';
-  const summaryEnd = '<!-- /devloop-section:summary -->';
-  let anchor = existing.includes(summaryEnd) ? summaryEnd : '<!-- devloop-run:' + r.id + ' -->';
-  for (const [key, content] of [
-    ['progress', heading + ' DevLoop progress\n\n' + progress(r)],
-    ['handoff', heading + ' Handoff notes\n\n' + handoff(r)],
-    ...(acceptanceSection(r) ? [['acceptance', heading + ' Acceptance verification\n\n' + acceptanceSection(r)]] : []),
-  ]) {
-    const next = section(key, content);
-    const end = '<!-- /devloop-section:' + key + ' -->';
-    const previous = new RegExp('<!-- devloop-section:' + key + ':([a-f0-9]+) -->\\n([\\s\\S]*?)\\n' + end);
-    existing = previous.test(existing)
-      ? existing.replace(previous, (block, checksum: string, body: string) => hash(body) === checksum ? next : block)
-      : existing.replace(anchor, () => anchor + '\n\n' + next);
-    anchor = end;
-  }
-  return existing;
+/** Older descriptions carried progress and handoff sections. Remove them; orchestration now lives in the dashboard. */
+export function updatePRProgress(_r: Run, existing: string) {
+  return existing.replace(/<!-- devloop-section:(progress|handoff):[\da-f]+ -->\n[\s\S]*?\n<!-- \/devloop-section:\1 -->\n*/g, '').trimEnd();
 }
 
 export function body(r: Run, earlyDraft = false) {

@@ -1071,6 +1071,18 @@ async function details(input) {
     manualQASection(r, data);
     const review = data.latestReview ?? reviewFromLogs(data.logs, d);
     if (review) body.append(reviewOverview(review, true));
+    if (data.orchestration) {
+      const o = data.orchestration,
+        section = el('details');
+      section.append(el('summary', '', 'Progress & handoff'));
+      for (const step of o.progress.steps) textLine(section, step.done ? 'Done' : 'Pending', step.label);
+      textLine(section, 'Next step', o.progress.next);
+      for (const note of o.notes) textLine(section, '', note);
+      section.append(el('h4', '', 'Prompt to give an agent'));
+      section.append(el('pre', '', o.prompt));
+      section.append(button('Copy prompt', () => navigator.clipboard.writeText(o.prompt), 'link'));
+      body.append(section);
+    }
     if (d.deferredVerification?.length) {
       body.append(el('h3', '', 'Deferred verification'));
       for (const item of d.deferredVerification)

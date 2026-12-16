@@ -1,4 +1,4 @@
-import { browserQA, missingBrowserScreenshots } from './browser-evidence.ts';
+import { browserQA } from './browser-evidence.ts';
 import type { ReviewedCriterion, ReviewFinding } from './contract.ts';
 import type { Run } from './state.ts';
 
@@ -41,7 +41,7 @@ export function acceptanceVerification(r: Run) {
     r.head && r.precheck?.head === r.head ? r.precheck?.results ?? [] : [];
   const browser = browserQA(r);
   const boundBrowser = !r.p.browser?.external || (!!r.head && browser?.deploymentHead === r.head);
-  const missingScreenshots = new Set(missingBrowserScreenshots(r).map(({ id }) => id));
+  const published = !!r.head && r.qaArtifacts?.head === r.head && r.qaArtifacts.images.some(({ url }) => !!url);
   const assessment = r.head && r.qaAssessment?.head === r.head ? r.qaAssessment : undefined;
   const missing = (proposed ?? []).filter(({ id }) => !criteria?.some((criterion) => criterion.id === id));
   return {
@@ -63,7 +63,6 @@ export function acceptanceVerification(r: Run) {
         const scenario = browser?.scenarios.find(({ id }) => id === reference.name);
         const failed = boundBrowser && (scenario?.status === 'failed' || !!assessment?.findings.length);
         const passed = boundBrowser && scenario?.status === 'passed' && !!scenario.observed && !browser?.issues.length &&
-          !missingScreenshots.has(reference.name) &&
           (!r.qaAgent || !!assessment && !failed);
         return {
           ...reference,
@@ -71,20 +70,22 @@ export function acceptanceVerification(r: Run) {
           reason: browser?.issues[0] ??
             (!boundBrowser ? 'The external deployment has no evidence for this revision.' : undefined) ??
             assessment?.findings[0] ??
-            (missingScreenshots.has(reference.name) ? 'The required screenshot is missing.' : undefined) ??
             (passed || scenario?.status === 'failed' || scenario?.status === 'blocked' ? scenario.observed : undefined) ??
             'No accepted browser observation on this revision.',
         };
       });
       const status = evidence.some((entry) => entry.status === 'failed') ? 'failed' as const :
         !criterion.gap && evidence.length > 0 && evidence.every((entry) => entry.status === 'passed') ? 'passed' as const : 'unverified' as const;
-      return { ...criterion, status, evidence };
+      // Publishing screenshots is a human step: the criterion stays unverified until someone attaches them.
+      const awaitingHuman = status === 'passed' && criterion.publishedScreenshot && !published
+        ? 'The ticket requires published screenshot evidence. Attach screenshots to the PR manually.' : undefined;
+      return { ...criterion, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
     }),
   };
 }
 
 export function acceptanceBlocker(r: Run) {
-  const incomplete = acceptanceVerification(r)?.criteria.filter(({ status }) => status !== 'passed');
+  const incomplete = acceptanceVerification(r)?.criteria.filter(({ status, awaitingHuman }) => status !== 'passed' && !awaitingHuman);
   if (incomplete?.length)
     return 'Acceptance verification is incomplete on this revision. ' + incomplete.map(({ id, status, gap, evidence }) =>
       id + ' (' + status + ') — ' + (gap ?? evidence.find((entry) => entry.status !== 'passed')?.reason ?? 'No automated verification is mapped.'),
@@ -96,9 +97,12 @@ export function humanChecklist(r: Run) {
   const items = r.review?.manualQA;
   // Older reviews already had an explicit reviewer checklist but no classification.
   if (!report) return items ?? r.review?.humanQA ?? [];
-  return (items ?? []).filter((item) => {
+  const publication = report.criteria.filter(({ awaitingHuman }) => awaitingHuman).map(({ id, awaitingHuman }) => ({
+    id: 'publish-' + id, kind: 'product' as const, action: 'Attach screenshots for ' + id + ' to the PR.', expected: awaitingHuman!,
+  }));
+  return [...publication, ...(items ?? []).filter((item) => {
     if (item.kind === 'product') return true;
     if (item.kind !== 'functional-exception' || !item.reason || !item.criterionId) return false;
     return report.criteria.some(({ id, status, gap }) => id === item.criterionId && status === 'unverified' && !!gap);
-  });
+  })];
 }

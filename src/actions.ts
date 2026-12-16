@@ -19,9 +19,9 @@ import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
 import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
-import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, missingBrowserScreenshots, providerBrowserScenarios } from './browser-evidence.ts';
+import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
 import { acceptanceVerification } from './acceptance.ts';
-import { collectScreenshots } from './qa-artifacts.ts';
+import { collectScreenshots, discardScreenshots } from './qa-artifacts.ts';
 import { redact as redactSecrets } from './redact.ts';
 // Run the same small filesystem check outside and inside the implementation sandbox.
 const writeProbe = `for dir in "$PWD" /tmp; do
@@ -592,8 +592,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
           r.browserEvidence.attempted = true;
           if (!r.browserEvidence.issues.length)
             r.qaArtifacts = collectScreenshots(r.head!, directory, qa.out, r.browserEvidence);
-          const missingScreenshots = missingBrowserScreenshots(r).map(({ id }) => 'Missing required screenshot for ' + id + '.');
-          r.qaArtifacts.issues.push(...missingScreenshots);
+          discardScreenshots(r);
           const failures = r.browserEvidence.scenarios.filter(
             ({ status }) => status === 'failed',
           );
@@ -606,7 +605,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
             const output = (JSON.stringify(failures) + '\n' + diagnostic).slice(0, 10000);
             result.push({ name: 'Browser QA', exit: qa.code || 1, output });
           } else if (
-            r.browserEvidence.issues.length === 0 && missingScreenshots.length === 0 &&
+            r.browserEvidence.issues.length === 0 &&
             independentPlan.length > 0 &&
             r.browserEvidence.scenarios.every(({ id, status }) => deferred.has(id) || status === 'passed')
           ) {
@@ -633,7 +632,7 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
               });
             }
           } else {
-            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: [...missingScreenshots, diagnostic].filter(Boolean).join('\n') });
+            result.push({ name: 'Browser QA', exit: null, status: 'blocked', output: diagnostic });
           }
         }
       }

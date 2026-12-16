@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { command } from './proc.ts';
@@ -111,4 +111,13 @@ export async function publishScreenshots(r: Run, signal: AbortSignal, available 
     signal.throwIfAborted();
     qa.uploadIssues.push('The screenshot publisher failed or returned an invalid response. Check its configuration in DevLoop.');
   }
+}
+
+// Screenshots are temporary aids. Without a configured publisher nothing reads them later, so delete them.
+export function discardScreenshots(r: Run) {
+  const qa = r.qaArtifacts;
+  if (!qa || r.p.browser?.screenshotPublisher) return;
+  rmSync(join(qa.directory, 'screenshots'), { recursive: true, force: true });
+  qa.images = [];
+  qa.issues = [];
 }
