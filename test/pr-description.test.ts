@@ -257,3 +257,18 @@ test('PR traces automated outcomes to the revision and keeps the product checkli
   assert.match(markdown, /\[ \] Compare the terminal receipt.*Automation gap/);
   assert.doesNotMatch(markdown, /Recheck the totals/);
 });
+
+test('skipping browser QA finishes without a browser blocker and says so in the PR', () => {
+  const r = fixture();
+  r.review!.acceptanceCriteria = [{ id: 'filters', outcome: 'Filters work on mobile.', gap: null,
+    verification: [{ kind: 'browser', name: 'mobile', assertion: 'Only matching events appear.' }] }];
+  assert.match(body(r), /Merge blocker/);
+  r.browserWaived = { at: new Date().toISOString(), head };
+  r.browserNeeded = false;
+  const markdown = body(r);
+  assert.match(markdown, /Browser QA was skipped at the developer's request\. Nothing was verified in a browser/);
+  assert.match(markdown, /\*\*filters\*\* · unverified[\s\S]*Browser QA was skipped/);
+  assert.match(markdown, /\[ \] Verify filters manually/);
+  assert.doesNotMatch(markdown, /Merge blocker/);
+  assert.equal(orchestration(r).progress.steps.some(({ label }) => /Browser QA/.test(label)), false);
+});
