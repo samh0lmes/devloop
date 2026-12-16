@@ -520,7 +520,7 @@ Everything here is optional and lives in the private project config unless noted
 
 ## Browser QA sign-in
 
-External browser QA currently requires the Claude provider for the QA agent, even when another provider implements and reviews the ticket. The QA agent cannot run page scripts, so it checks what the accessibility snapshot shows and may not be able to read raw attributes.
+External browser QA currently requires the Claude provider for the QA agent, even when another provider implements and reviews the ticket. The QA agent cannot run page scripts. It can check an exact placeholder by hovering over the intended empty field using a matching CSS attribute selector. An accessible label alone does not verify placeholder text. Screenshots are optional.
 
 Use a dedicated, minimally privileged synthetic test account and synthetic data only. Set `browser.external.login.syntheticAccount` to true to confirm this. Specify environment variable names in `login.email` and `login.password`, preferably without plaintext defaults. Set `login.form` with the path, email, password and submit selectors and a sign-in path pattern. Deployed application code receives credentials submitted to it. Only trust previews suitable for that account.
 

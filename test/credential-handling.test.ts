@@ -1,6 +1,6 @@
 import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
-import {runExternalBrowser} from '../src/external-browser.ts';
+import { agentBrowserTools, browserPrompt, runExternalBrowser } from '../src/external-browser.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -198,4 +198,15 @@ ${cancel ? 'setTimeout(()=>{},30000)' : 'process.exitCode=1'}`,{mode:0o700});
   if (cancel) await assert.rejects(result,/Interrupted|aborted/);
   else assert.match((await result).out,/"status":"blocked"/);
   assert.equal(existsSync(readFileSync(receipt,'utf8')),false);
+});
+
+test('placeholder QA uses an allowed selector match without page evaluation', () => {
+  const scenario = { id: 'field', steps: 'Inspect the empty input', expected: 'Placeholder says Search' };
+  const prompt = browserPrompt(scenario, 'qa.png', 'https://example.test', true);
+  assert.match(prompt, /browser_hover with target/);
+  assert.ok(prompt.includes('input[placeholder="Expected text"]'));
+  assert.ok(prompt.includes('accessible label alone cannot prove'));
+  assert.ok(agentBrowserTools.includes('mcp__playwright__browser_hover'));
+  assert.ok(!agentBrowserTools.includes('mcp__playwright__browser_evaluate'));
+  assert.doesNotMatch(browserPrompt({ ...scenario, expected: 'Field is visible' }, 'qa.png', 'https://example.test', true), /browser_hover/);
 });
