@@ -52,6 +52,11 @@ export async function git(
     'git ' + (args.find((a) => !a.startsWith('-')) ?? 'operation'),
   );
 }
+export function commitArgs(p: { commitSigning?: { name: string; email: string; signingKey: string } }) {
+  const c = p.commitSigning;
+  if (!c) return ['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost'];
+  return ['-c', 'user.name=' + c.name, '-c', 'user.email=' + c.email, '-c', 'user.signingkey=' + c.signingKey, '-c', 'commit.gpgsign=true'];
+}
 export const remoteArgs = [
   '-c',
   'credential.helper=',
@@ -177,10 +182,7 @@ export async function snapshot(r: Run, s: AbortSignal) {
     if (staged)
       await git(
         [
-          '-c',
-          'user.name=Devloop',
-          '-c',
-          'user.email=devloop@localhost',
+          ...commitArgs(r.p),
           'commit',
           '-m', subject,
           '-m', trailer,
