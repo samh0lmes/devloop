@@ -150,7 +150,7 @@ test('screenshots are temporary: captured for verification, never shown in the P
   assert.deepEqual(r.qaArtifacts.images, []);
   assert.equal(existsSync(screenshots), false);
 
-  // A configured publisher keeps them until publication; a published URL satisfies a criterion that requires one.
+  // Publication is optional and does not change acceptance results.
   mkdirSync(screenshots);
   writeFileSync(join(screenshots, 'activity.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBKsAAAAASUVORK5CYII=', 'base64'));
   r.qaArtifacts = kept;
@@ -172,14 +172,12 @@ test('screenshots are temporary: captured for verification, never shown in the P
   assert.equal(r.qaArtifacts.images.length, 1);
   await publishScreenshots(r, signal, head, async () => true);
   assert.equal(r.qaArtifacts.images[0].url, undefined);
-  const pending = acceptanceVerification(r)!.criteria[0];
-  assert.equal(pending.status, 'unverified');
-  assert.match(pending.awaitingHuman ?? '', /Attach screenshots to the PR manually/);
-  assert.match(body(r), /\[ \] Attach screenshots for evidence to the PR/);
+  assert.deepEqual(acceptanceVerification(r)?.criteria, []);
+  assert.doesNotMatch(body(r), /Attach screenshots|Screenshots are attached/);
   assert.doesNotMatch(body(r), /Merge blocker — acceptance verification is incomplete/);
   r.p.browser!.screenshotPublisher!.argv = hook(origin + '/activity.png');
   await publishScreenshots(r, signal, head, async () => true);
-  assert.equal(acceptanceVerification(r)!.criteria[0].status, 'passed');
+  assert.deepEqual(acceptanceVerification(r)?.criteria, []);
   assert.doesNotMatch(body(r), /images.example.test|!\[/);
 });
 

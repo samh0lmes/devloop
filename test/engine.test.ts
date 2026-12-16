@@ -450,6 +450,8 @@ test('explicit ticket browser requirement or configured file paths trigger draft
     links: [],
   };
   assert.equal(browserApplies(r, []), true);
+  r.ticket.description = 'Screenshots required on the PR';
+  assert.equal(browserApplies(r, []), false);
   r.ticket.description = 'Change';
   assert.equal(browserApplies(r, ['app/javascript/x.ts']), true);
   assert.equal(browserApplies(r, ['lib/x.rb']), false);

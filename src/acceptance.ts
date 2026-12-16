@@ -2,9 +2,18 @@ import { browserQA } from './browser-evidence.ts';
 import type { ReviewedCriterion, ReviewFinding } from './contract.ts';
 import type { Run } from './state.ts';
 
+// Older reviews sometimes modeled attaching an image as its own product outcome.
+// Keep functional outcomes even if the reviewer also requested a screenshot.
+function functionalCriterion({ publishedScreenshot, outcome }: Pick<ReviewedCriterion, 'publishedScreenshot' | 'outcome'>) {
+  if (!publishedScreenshot) return true;
+  const attachment = /^(?:attach|include|publish|provide|post|upload|add) (?:a |the )?screenshots?\b/i;
+  const publication = /^(?:a |the )?screenshots?\b.*\b(?:attached|included|published|posted|uploaded|added)\b/i;
+  return !attachment.test(outcome) && !publication.test(outcome);
+}
+
 export function coverageFinding(r: Run, previous: ReviewedCriterion[] = []): ReviewFinding | undefined {
-  const reviewed = r.review?.acceptanceCriteria;
-  const proposed = [...previous, ...(r.summary?.acceptanceCriteria ?? [])];
+  const reviewed = r.review?.acceptanceCriteria?.filter(functionalCriterion);
+  const proposed = [...previous, ...(r.summary?.acceptanceCriteria ?? [])].filter(functionalCriterion);
   if (!reviewed && !proposed.length) return;
   // Let the reviewer’s actionable findings go first. Check the mapping again on the next review.
   if (r.review?.findings.some(({ kind }) => kind === 'blocking')) return;
@@ -34,14 +43,13 @@ export function coverageFinding(r: Run, previous: ReviewedCriterion[] = []): Rev
 }
 
 export function acceptanceVerification(r: Run) {
-  const criteria = r.review?.acceptanceCriteria;
-  const proposed = r.summary?.acceptanceCriteria;
+  const criteria = r.review?.acceptanceCriteria?.filter(functionalCriterion);
+  const proposed = r.summary?.acceptanceCriteria?.filter(functionalCriterion);
   if (!criteria && !proposed?.length) return;
   const checks = r.head && r.checksHead === r.head ? r.checks ?? [] :
     r.head && r.precheck?.head === r.head ? r.precheck?.results ?? [] : [];
   const browser = browserQA(r);
   const boundBrowser = !r.p.browser?.external || (!!r.head && browser?.deploymentHead === r.head);
-  const published = !!r.head && r.qaArtifacts?.head === r.head && r.qaArtifacts.images.some(({ url }) => !!url);
   const assessment = r.head && r.qaAssessment?.head === r.head ? r.qaAssessment : undefined;
   const missing = (proposed ?? []).filter(({ id }) => !criteria?.some((criterion) => criterion.id === id));
   return {
@@ -76,13 +84,10 @@ export function acceptanceVerification(r: Run) {
       });
       const status = evidence.some((entry) => entry.status === 'failed') ? 'failed' as const :
         !criterion.gap && evidence.length > 0 && evidence.every((entry) => entry.status === 'passed') ? 'passed' as const : 'unverified' as const;
-      // Publishing screenshots is a human step: the criterion stays unverified until someone attaches them.
       const waived = !!r.browserWaived && status === 'unverified' && !criterion.gap &&
         evidence.some(({ kind }) => kind === 'browser') &&
         evidence.every((entry) => entry.kind === 'browser' ? entry.status !== 'failed' : entry.status === 'passed');
-      const awaitingHuman = waived ? 'Browser QA was skipped. Verify this criterion manually.' :
-        status === 'passed' && criterion.publishedScreenshot && !published
-          ? 'The ticket requires published screenshot evidence. Attach screenshots to the PR manually.' : undefined;
+      const awaitingHuman = waived ? 'Browser QA was skipped. Verify this criterion manually.' : undefined;
       return { ...criterion, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
     }),
   };
@@ -101,10 +106,10 @@ export function humanChecklist(r: Run) {
   const items = r.review?.manualQA;
   // Older reviews already had an explicit reviewer checklist but no classification.
   if (!report) return items ?? r.review?.humanQA ?? [];
-  const publication = report.criteria.filter(({ awaitingHuman }) => awaitingHuman).map(({ id, awaitingHuman }) => ({
-    id: 'publish-' + id, kind: 'product' as const, action: /screenshot/i.test(awaitingHuman!) ? 'Attach screenshots for ' + id + ' to the PR.' : 'Verify ' + id + ' manually.', expected: awaitingHuman!,
-  }));
-  return [...publication, ...(items ?? []).filter((item) => {
+  const manual = report.criteria.flatMap(({ id, awaitingHuman }) => awaitingHuman ? [{
+    id: 'publish-' + id, kind: 'product' as const, action: 'Verify ' + id + ' manually.', expected: awaitingHuman,
+  }] : []);
+  return [...manual, ...(items ?? []).filter((item) => {
     if (item.kind === 'product') return true;
     if (item.kind !== 'functional-exception' || !item.reason || !item.criterionId) return false;
     return report.criteria.some(({ id, status, gap }) => id === item.criterionId && status === 'unverified' && !!gap);

@@ -56,7 +56,7 @@ export function browserApplies(r: Run, files: string[]) {
   return (
     !!r.summary?.browserScenarios?.length ||
     !!r.review?.browserScenarios?.length ||
-    /browser (?:QA|checks?|tests?|verification)|end.to.end browser|in (?:a|the) browser|screenshots? (?:of|required)|desktop(?:\/| and )mobile/i.test(
+    /browser (?:QA|checks?|tests?|verification)|end.to.end browser|in (?:a|the) browser|desktop(?:\/| and )mobile/i.test(
       [t.title, t.description, ...t.comments].join('\n'),
     ) ||
     files.some((f) => /\.(jsx|tsx|vue|svelte|erb|css|scss|html)$/i.test(f)) ||
