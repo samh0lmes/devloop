@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Human } from './contract.ts';
-import { acceptanceBlocker } from './acceptance.ts';
+import { acceptanceBlocker, checksComplete } from './acceptance.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
@@ -118,7 +118,7 @@ async function currentPR(r: Run, s: AbortSignal) {
     pr.headRefOid !== r.head ||
     !r.head ||
     r.approval !== r.head ||
-    r.verified !== r.head
+    !checksComplete(r)
   )
     throw new Human('PR head does not match the reviewed and tested revision');
   return pr;
@@ -139,9 +139,11 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean, db?: Store)
   await clean(r, s);
   await identity(r, s);
   if (!r.head || r.head === r.base) throw new Human('No implementation commit to publish');
-  if (!earlyDraft && (r.approval !== r.head || r.verified !== r.head))
+  if (!earlyDraft && (r.approval !== r.head || !checksComplete(r)))
     throw new Human('Missing revision-bound evidence');
   let existing = await lookup(r, s);
+  if (r.verificationDeferral?.head === r.head && (!existing?.isDraft || existing.headRefOid !== r.head))
+    throw new Human('Deferral requires the same published draft revision.');
   if (r.pendingReviews && earlyDraft && existing && !existing.isDraft &&
       existing.headRefOid === r.publishedHead && existing.headRefOid === r.pendingReviews.original) {
     requireActive(r, s, db);
@@ -359,6 +361,8 @@ export async function checkCI(
   );
 }
 export async function handoff(r: Run, s: AbortSignal, hold = false, db?: Store) {
+  if (r.verificationDeferral && r.verificationDeferral.head === r.head && !hold && r.manualApproval !== r.head)
+    throw new Human('Manual QA approval is required for deferred verification.');
   if (hold || r.manualApproval) await clean(r, s);
   await identity(r, s);
   let pr = await currentPR(r, s);

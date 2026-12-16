@@ -342,7 +342,7 @@ DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desk
 ```
 
 The PR description follows the project's template: Description, Reason/Reference,
-Testing (preview environment link, browser QA, acceptance and checks), Known issues
+Testing (preview environment link, browser QA, acceptance and checks), an optional manual QA checklist
 and an AI attribution line. Progress, review round counts, agent continuation
 prompts and run metadata stay in the dashboard under **Progress & handoff**.
 
@@ -379,8 +379,7 @@ is active and the run's editing actions are unavailable.
 
 Set `manualQA: true` in the private project profile to require manual approval
 after automated checks. A configured `development` environment also enables
-manual QA by default. After verification, the draft waits at **Awaiting
-manual QA**. Inspect the running app, recorded evidence, screenshots, and the
+manual QA by default. After verification, the worker stops. The draft appears under **Ready for human review** with an **Awaiting manual QA** badge. Inspect the running app, recorded evidence, screenshots, and the
 manual checklist. The checklist focuses on visual quality, copy, interaction
 quality, and product judgment. An explicitly documented functional exception
 includes the reason it cannot reasonably be automated and remains visible as a
@@ -459,6 +458,8 @@ devloop delete DEMO-123 --confirm --project demo
 If required browser QA is blocked or the worker times out, the run stays at
 `checks` with its existing code review. Fix the browser environment and retry
 that stage to run fresh verification on the same revision before GitHub Actions.
+If a review identifies acceptance criteria that require unavailable tools, choose **Defer unavailable checks** on the blocked draft and confirm the listed criteria. From the CLI, use `devloop retry TICKET --stage checks --defer-verification --revision FULL_SHA` (use `--stage implement` for an older run blocked on the generated verification mapping finding). A free-text response cannot authorize this action. Devloop retries configured checks, reports the deferred criteria as unverified in the PR and waits for manual QA on that revision. Run the missing checks separately before approving. This cannot waive failed checks, browser scenarios, implementation dependencies, or code review findings.
+
 To finish a blocked run without browser QA, use **Skip browser QA** in the dashboard or `devloop skip-browser-qa TICKET`, then retry the current stage. The PR says browser QA was skipped and nothing was verified in a browser, and criteria that depended on it move to the manual checklist.
 
 Use `browser-qa` for a standalone rerun of the saved scenario plan with the

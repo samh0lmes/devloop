@@ -1,3 +1,6 @@
+import { acceptanceBlocker, acceptanceVerification, checksComplete, coverageFinding, deferrableCriteria, deferVerification } from '../src/acceptance.ts';
+import { reconcile as reconcileFindings } from '../src/findings.ts';
+import { body } from '../src/pr-description.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -830,4 +833,87 @@ test('a run blocked at handoff on an unreviewed head resumes through review', as
   f.r.verified = 'old';
   await f.run();
   assert.ok(f.calls.indexOf('review') >= 0 && f.calls.indexOf('review') < f.calls.indexOf('handoff'));
+});
+
+function unavailableReview() {
+  return { ...ok, findings: [], acceptanceCriteria: [
+    { ...refundCriterion, verification: [{ ...refundCheck, name: 'spec/refund_spec.rb' }], gap: 'No spec runner.' },
+    { id: 'provider', outcome: 'Refund completes.', verification: [], gap: 'Provider sandbox unavailable.' },
+  ] };
+}
+
+test('only explicit deferral retries configured checks and requires manual QA with gaps disclosed', async t => {
+  const { r, a, run, db, calls } = fixture(t);
+  a.review = async () => unavailableReview();
+  a.draft = async () => { r.publishedHead = r.head; return 'https://example.invalid/pr/1'; };
+  await run();
+  assert.equal(r.stage, 'checks');
+  assert.equal(r.status, 'blocked');
+  assert.ok(r.head);
+  assert.equal(r.verified, undefined);
+  assert.deepEqual(deferrableCriteria(r, db), ['refund', 'provider']);
+  assert.throws(() => deferVerification(r, db, 'stale'), /No eligible/);
+  assert.equal(r.verificationDeferral, undefined);
+  deferVerification(r, db, r.head);
+  r.status = 'ready';
+  db.save(r, 'manual_retry', { previous: 'checks' });
+  await run();
+  assert.equal(r.status, 'awaiting_manual_qa', r.reason);
+  assert.equal(r.manualApproval, undefined);
+  assert.equal(r.verified, undefined);
+  assert.ok(checksComplete(r));
+  assert.equal(calls.filter(c => c === 'checks').length, 2);
+  assert.equal(calls.filter(c => c === 'impl').length, 1);
+  assert.deepEqual(acceptanceVerification(r)?.criteria.map(c => c.status), ['unverified', 'unverified']);
+  assert.match(body(r), /Deferred to manual QA/);
+  assert.match(body(r), /No spec runner/);
+  r.head = 'new';
+  assert.equal(checksComplete(r), false);
+  assert.match(acceptanceBlocker(r) ?? '', /refund/);
+});
+
+test('legacy mapping-only blocker can be deferred without hiding review or configured check failures', async t => {
+  const { r, a, run, db, calls } = fixture(t);
+  r.base = 'base';
+  r.head = r.publishedHead = 'draft';
+  r.pr = 'https://example.invalid/pr/1';
+  r.stage = 'review';
+  r.review = unavailableReview();
+  const generated = coverageFinding(r, [], true);
+  assert.ok(generated);
+  r.review.findings.push(generated);
+  reconcileFindings(r, r.review, 1);
+  db.save(r, 'review', { head: r.head, base: r.base, result: r.review });
+  r.stage = 'implement';
+  r.fixKind = 'review';
+  r.status = 'blocked';
+  assert.deepEqual(deferrableCriteria(r, db), ['refund', 'provider']);
+  const tracked = r.findings?.[0];
+  assert.ok(tracked);
+  r.findings = [tracked, { ...tracked, id: 'F2', file: 'source.ts' }];
+  assert.deepEqual(deferrableCriteria(r, db), []);
+  r.findings = [tracked];
+  deferVerification(r, db, r.head);
+  assert.equal(tracked.status, 'deferred');
+  a.checks = async () => [{ name: 'Unit tests', exit: null, status: 'blocked', output: 'Offline' },
+    { name: 'Lint', exit: 0, output: 'ok' }];
+  r.status = 'ready';
+  await run();
+  assert.equal(r.status, 'blocked');
+  assert.equal(checksComplete(r), false);
+  assert.ok(!calls.includes('publish') && !calls.includes('handoff') && !calls.includes('impl'));
+  r.checks = [{ name: 'Unit tests', exit: 1, output: 'Failure' }];
+  assert.equal(checksComplete(r), false);
+});
+
+test('deferral excludes browser gaps and configured checks', async t => {
+  const { r, a, run, db } = fixture(t);
+  a.draft = async () => { r.publishedHead = r.head; return 'https://example.invalid/pr/1'; };
+  a.review = async () => ({ ...ok, findings: [], acceptanceCriteria: [
+    { ...refundCriterion, verification: [refundCheck], gap: 'Missing assertion' },
+    { id: 'browser', outcome: 'Browser', verification: [{ ...refundCheck, kind: 'browser', name: 'flow' }], gap: 'No browser' },
+  ], browserScenarios: [{ id: 'flow', steps: 'Pay', expected: 'Paid' }] });
+  await run();
+  assert.equal(r.stage, 'checks');
+  assert.deepEqual(deferrableCriteria(r, db), []);
 });

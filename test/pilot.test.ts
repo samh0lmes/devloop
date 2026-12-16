@@ -401,7 +401,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   if (browserCase === 'pass') {
     const summary = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body;
     assert.equal(readFileSync(join(dir, 'stale-pr-response'), 'utf8'), '1');
-    assert.match(summary, /Deferred verification[\s\S]*DEMO-2 supplies dashboard totals/);
+    assert.doesNotMatch(summary, /Known issues|Merge blocker|devloop-section:issues/);
     assert.match(summary, /Dashboard reconciliation — skipped/);
     assert.match(summary, /Native runner check — passed/);
     assert.doesNotMatch(summary, /agent environment lacks native tools/);

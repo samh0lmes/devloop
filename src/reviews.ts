@@ -74,6 +74,7 @@ export function queueReviews(r: Run, seen: ReturnType<typeof reviewThreads>) {
   (r.processedComments ??= []).push(...seen.threads.map((t) => t.comment));
   for (const field of [
     'manualApproval',
+    'verificationDeferral',
     'verified',
     'approval',
     'review',
