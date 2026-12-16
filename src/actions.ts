@@ -283,12 +283,12 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
     const deferred = deferredBrowserScenarios(r);
     const provider = providerBrowserScenarios(r);
     const independentPlan = plan.filter(({ id }) => !deferred.has(id));
-    r.browserNeeded = browserOnly || browserApplies(
+    r.browserNeeded = !r.browserWaived && (browserOnly || browserApplies(
       r,
       (
         await git(['diff', '--name-only', r.base!, r.head!], s, work(r))
       ).split('\n'),
-    );
+    ));
     const browser = r.p.browser;
     const redact = browserRedactor(r.p, r.project);
     const artifactsRoot = join(r.dir, 'artifacts');

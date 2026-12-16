@@ -6,6 +6,8 @@ import { redact } from './redact.ts';
 import { pullNumber } from './reviews.ts';
 import type { Run } from './state.ts';
 
+const browserRequired = (r: Run) => !r.browserWaived && !!(r.browserNeeded || r.review?.browserScenarios?.length);
+
 function line(value: string, max = 260) {
   const cleaned = redact(value).replace(/\s+/g, ' ').trim();
   const excerpt = cleaned.length > max ? cleaned.slice(0, max - 1).trimEnd() + '…' : cleaned;
@@ -57,7 +59,7 @@ function nextStep(r: Run) {
   const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
   const evidence = browserQA(r);
   const browserPassed = browserQAPassed(r);
-  const browserRequired = !!(r.browserNeeded || r.review?.browserScenarios?.length);
+  const required = browserRequired(r);
   const ci = r.ci?.head === r.head ? r.ci : undefined;
   if (r.pendingInput) return 'Resolve the pending decision in DevLoop.';
   if (r.status === 'done') return 'Review the PR for merge.';
@@ -66,7 +68,7 @@ function nextStep(r: Run) {
   if (r.limitStop) return 'Resolve any remaining verification gaps and review the limit in DevLoop.';
   if (r.status === 'paused' || r.status === 'blocked') return 'Review the pause details in DevLoop before continuing.';
   if (!reviewed) return 'Complete independent code review on this revision.';
-  if (browserRequired && !browserPassed) return 'Complete browser QA on this revision.';
+  if (required && !browserPassed) return 'Complete browser QA on this revision.';
   if (acceptanceBlocker(r)) return 'Resolve the functional verification gaps listed under Acceptance verification.';
   if (r.verified !== r.head) return 'Complete the configured verification checks.';
   if (r.p?.github.workflow && ci?.conclusion !== 'success') return 'Wait for GitHub Actions to pass on this revision.';
@@ -77,12 +79,12 @@ function nextStep(r: Run) {
 
 function progressNotes(r: Run) {
   const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
-  const browserRequired = !!(r.browserNeeded || r.review?.browserScenarios?.length);
+  const required = browserRequired(r);
   return {
     steps: [
       { done: reviewed, label: 'Implementation complete' },
       { done: reviewed, label: 'Code review rounds completed: ' + r.rounds },
-      ...(browserRequired ? [{ done: browserQAPassed(r), label: 'Browser QA completed' }] : []),
+      ...(required ? [{ done: browserQAPassed(r), label: 'Browser QA completed' }] : []),
     ],
     next: nextStep(r),
   };
@@ -95,7 +97,7 @@ function handoffNotes(r: Run) {
   const ciURL = link(ci?.url);
   const prURL = link(r.pr)?.slice(1, -1);
   const headIsCommit = !!head && /^[a-f0-9]{40,64}$/.test(head);
-  const browserPending = !!(r.browserNeeded || r.review?.browserScenarios?.length) && !browserQAPassed(r);
+  const browserPending = browserRequired(r) && !browserQAPassed(r);
   const reviewComplete = !!head && (r.reviewedHead === head || r.approval === head);
   const checks = r.verified === head && head ? r.checks?.filter(({ exit }) => exit === 0).length ?? 0 : 0;
   const notes = [
@@ -140,6 +142,7 @@ const attribution = (r: Run) => r.models?.implementation?.provider === 'codex'
   ? '🤖 Generated with Codex' : '🤖 Generated with [Claude Code](https://claude.com/claude-code)';
 
 function browserSummary(r: Run) {
+  if (r.browserWaived) return 'Browser QA was skipped at the developer\'s request. Nothing was verified in a browser.';
   const evidence = browserQA(r);
   if (!evidence) return !r.p || r.p.browser
     ? 'Browser QA did not apply to this change.'
@@ -229,6 +232,7 @@ function sections(r: Run, earlyDraft: boolean) {
 
   const outstanding = outstandingVerification(r);
   const issues = unique([
+    ...(r.browserWaived ? ['Browser QA was skipped at the developer\'s request; verify the browser behavior manually.'] : []),
     ...(acceptanceBlocker(r) ? ['Merge blocker — acceptance verification is incomplete.'] : []),
     ...(browserQA(r) && !browserQAPassed(r) ? ['Merge blocker — required browser evidence is incomplete.'] : []),
     ...(r.p?.github.workflow && ci?.conclusion !== 'success' ? ['Merge blocker — required GitHub Actions workflow has not passed on this revision.'] : []),

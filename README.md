@@ -447,6 +447,8 @@ devloop delete DEMO-123 --confirm --project demo
 If required browser QA is blocked or the worker times out, the run stays at
 `checks` with its existing code review. Fix the browser environment and retry
 that stage to run fresh verification on the same revision before GitHub Actions.
+To finish a blocked run without browser QA, use **Skip browser QA** in the dashboard or `devloop skip-browser-qa TICKET`, then retry the current stage. The PR says browser QA was skipped and nothing was verified in a browser, and criteria that depended on it move to the manual checklist.
+
 Use `browser-qa` for a standalone rerun of the saved scenario plan with the
 project’s isolated browser flow. It tests the current PR commit, or the saved
 commit when the run has no PR. Use `--revision FULL-SHA` to check a specific

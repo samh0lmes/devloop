@@ -176,6 +176,8 @@ export interface Run {
   feedback?: string;
   pr?: string;
   browserNeeded?: boolean;
+  // Set by the developer to finish without browser QA. The PR discloses it; nothing is verified in a browser.
+  browserWaived?: { at: string; head?: string };
 }
 export function newRun(
   root: string,

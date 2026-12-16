@@ -77,8 +77,12 @@ export function acceptanceVerification(r: Run) {
       const status = evidence.some((entry) => entry.status === 'failed') ? 'failed' as const :
         !criterion.gap && evidence.length > 0 && evidence.every((entry) => entry.status === 'passed') ? 'passed' as const : 'unverified' as const;
       // Publishing screenshots is a human step: the criterion stays unverified until someone attaches them.
-      const awaitingHuman = status === 'passed' && criterion.publishedScreenshot && !published
-        ? 'The ticket requires published screenshot evidence. Attach screenshots to the PR manually.' : undefined;
+      const waived = !!r.browserWaived && status === 'unverified' && !criterion.gap &&
+        evidence.some(({ kind }) => kind === 'browser') &&
+        evidence.every((entry) => entry.kind === 'browser' ? entry.status !== 'failed' : entry.status === 'passed');
+      const awaitingHuman = waived ? 'Browser QA was skipped. Verify this criterion manually.' :
+        status === 'passed' && criterion.publishedScreenshot && !published
+          ? 'The ticket requires published screenshot evidence. Attach screenshots to the PR manually.' : undefined;
       return { ...criterion, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
     }),
   };
@@ -98,7 +102,7 @@ export function humanChecklist(r: Run) {
   // Older reviews already had an explicit reviewer checklist but no classification.
   if (!report) return items ?? r.review?.humanQA ?? [];
   const publication = report.criteria.filter(({ awaitingHuman }) => awaitingHuman).map(({ id, awaitingHuman }) => ({
-    id: 'publish-' + id, kind: 'product' as const, action: 'Attach screenshots for ' + id + ' to the PR.', expected: awaitingHuman!,
+    id: 'publish-' + id, kind: 'product' as const, action: /screenshot/i.test(awaitingHuman!) ? 'Attach screenshots for ' + id + ' to the PR.' : 'Verify ' + id + ' manually.', expected: awaitingHuman!,
   }));
   return [...publication, ...(items ?? []).filter((item) => {
     if (item.kind === 'product') return true;

@@ -1044,6 +1044,11 @@ async function details(input) {
           'primary',
         ),
       );
+    if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && /browser/i.test(r.reason ?? '') && !r.browserWaived)
+      controls.append(button('Skip browser QA', () => {
+        if (confirm('Finish ' + r.ticket + ' without browser QA? The PR will say browser QA was skipped. Then retry the current stage.'))
+          control(r, 'skip-browser-qa', {}, true);
+      }));
     if (!['cancelled', 'done'].includes(r.status))
       controls.append(
         button(

@@ -48,6 +48,7 @@ const usage = `devloop init [--project NAME]
 devloop ui [--port PORT] [--foreground]
 devloop pause TICKET
 devloop approve TICKET [--project NAME]
+devloop skip-browser-qa TICKET [--project NAME]
 devloop browser-qa TICKET [--revision SHA] [--project NAME]
 devloop workspace-start|workspace-stop|workspace-restart TICKET [--project NAME]
 devloop open-editor|open-terminal|resume-agent TICKET [--project NAME]
@@ -172,7 +173,7 @@ async function main() {
   if (
     (cmd === 'respond' ? rest.length !== 1 : rest.length !== 0) ||
     ![
-      'approve', 'workspace-start', 'workspace-stop', 'workspace-restart',
+      'approve', 'skip-browser-qa', 'workspace-start', 'workspace-stop', 'workspace-restart',
       'open-editor', 'open-terminal', 'resume-agent', 'workspace-agent',
       'init',
       'budget',
@@ -518,6 +519,18 @@ async function main() {
         console.log(result.state === 'OPEN'
           ? 'Addressed ' + result.handled + ' review thread(s) on ' + key + (result.pushed ? ' and pushed ' + result.pushed.slice(0, 7) : '')
           : 'Pull request is ' + result.state.toLowerCase());
+        return;
+      }
+      if (cmd === 'skip-browser-qa') {
+        if (db.cancelled(key)) throw Error('Run is cancelled');
+        if (!['blocked', 'paused', 'awaiting_manual_qa'].includes(r.status))
+          throw Error('Browser QA can be skipped only for a stopped run.');
+        r.browserWaived = { at: new Date().toISOString(), head: r.head };
+        r.browserNeeded = false;
+        delete r.browserEvidence;
+        delete r.qaAssessment;
+        db.save(r, 'browser_qa_waived', { head: r.head });
+        console.log('Browser QA will be skipped for ' + key + '. Retry the current stage to continue.');
         return;
       }
       if (cmd === 'approve') {
