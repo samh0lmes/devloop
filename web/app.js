@@ -710,6 +710,7 @@ function newRun() {
     }
   });
   actions.append(start, copy);
+  form.append(el('p', 'context', 'Starting a run authorizes a push and draft PR before human QA. Repository automation may start immediately.'));
   form.append(actions);
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -796,7 +797,7 @@ function settings() {
     reviews.append(field(p.name + ': auto-fix and resolve PR review comments', box));
   }
   form.append(el('h3', '', 'PR review comments'));
-  form.append(el('p', 'muted', 'Polls GitHub every minute until the PR merges or closes. New unresolved threads are fixed, replied to, resolved and pushed. Review is never re-requested. Agent usage is only spent when a new thread appears.'));
+  form.append(el('p', 'muted', 'Polls GitHub every minute. New feedback can reopen a draft and spend the remaining run budget. Only independently verified fixes receive replies and resolution after required QA.'));
   form.append(reviews);
   const overrides = (state?.projects ?? []).filter((p) => p.limitOverrides?.length);
   if (overrides.length)
@@ -893,7 +894,7 @@ function workspaceSections(r, data) {
     () => control(r, 'open-terminal'));
   add('Resume Agent', w.editable && w.terminal && w.session,
     !w.editable ? whyReadOnly : !w.session ? 'The implementation session is unavailable in the current CLI profile.' : 'Install a supported terminal application.',
-    () => control(r, 'resume-agent'));
+    () => confirm('Interactive resume uses native CLI permissions, hooks and tools. Headless restrictions do not apply. Continue?') && control(r, 'resume-agent'));
   add('Copy Worktree Path', !!w.path, whyReadOnly, async () => {
     try { await navigator.clipboard.writeText(w.path); msg('Worktree path copied.'); }
     catch { msg('Copy the worktree path shown above.', true); }

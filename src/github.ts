@@ -5,7 +5,7 @@ import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
 import { body, updatePRBody, updatePRProgress } from './pr-description.ts';
-import { publishScreenshots } from './qa-artifacts.ts';
+import { finishReviews } from './reviews.ts';
 import {
   clean,
   git,
@@ -123,21 +123,31 @@ async function currentPR(r: Run, s: AbortSignal) {
     throw new Human('PR head does not match the reviewed and tested revision');
   return pr;
 }
-export function publish(r: Run, s: AbortSignal) {
-  return syncPull(r, s, false);
+export function publish(r: Run, s: AbortSignal, db?: Store) {
+  return syncPull(r, s, false, db);
 }
 
-export function publishDraft(r: Run, s: AbortSignal) {
-  return syncPull(r, s, true);
+export function publishDraft(r: Run, s: AbortSignal, db?: Store) {
+  return syncPull(r, s, true, db);
 }
 
-async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
+export function requireActive(r: Run, s: AbortSignal, db?: Store) {
+  s.throwIfAborted();
+  if (db && (db.cancelled(r.key) || db.pauseRequested(r.key))) throw new Human('Publication interrupted.');
+}
+async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean, db?: Store) {
   await clean(r, s);
   await identity(r, s);
   if (!r.head || r.head === r.base) throw new Human('No implementation commit to publish');
   if (!earlyDraft && (r.approval !== r.head || r.verified !== r.head))
     throw new Human('Missing revision-bound evidence');
-  const existing = await lookup(r, s);
+  let existing = await lookup(r, s);
+  if (r.pendingReviews && earlyDraft && existing && !existing.isDraft &&
+      existing.headRefOid === r.publishedHead && existing.headRefOid === r.pendingReviews.original) {
+    requireActive(r, s, db);
+    await gh(r, ['pr', 'ready', '--undo', String(existing.number), '--repo', r.p.github.repo], s);
+    existing = await lookup(r, s);
+  }
   if (earlyDraft && existing && !existing.isDraft)
     throw new Human('The run pull request is no longer a draft');
   if (r.pr && !existing)
@@ -161,25 +171,16 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
   );
   // An advanced base does not block publication; rebase the branch afterwards if needed.
   const prior = remote.get(ref);
-  if (prior && prior !== r.head && prior !== r.publishedHead && (!existing || existing.headRefOid === prior)) {
-    // Commits pushed to the run branch outside Devloop are adopted when they build on this head.
-    const cwd = work(r);
-    await git([...remoteArgs, 'fetch', '--no-tags', origin, ref], s, cwd, ghEnv(r));
-    const descends = await command('git', ['merge-base', '--is-ancestor', r.head, prior], { cwd, signal: s });
-    if (descends.code === 0) {
-      await git(['merge', '--ff-only', prior], s, cwd);
-      r.head = prior;
-      r.publishedHead = prior;
-      r.approval = undefined;
-      r.verified = undefined;
-    }
-  }
+  if (prior !== r.head && prior !== r.publishedHead)
+    throw new Human('Remote branch changed. Reconcile manually.');
   if (prior !== r.head) {
     if (
       prior !== r.publishedHead ||
       (existing && (!existing.isDraft || existing.headRefOid !== prior))
     )
       throw new Human('Run branch or draft changed outside Devloop');
+    await clean(r, s);
+    requireActive(r, s, db);
     await git(
       [...remoteArgs, 'push', origin, r.head + ':' + ref],
       s,
@@ -187,7 +188,7 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean) {
       ghEnv(r),
     );
   }
-  if (!earlyDraft) await publishScreenshots(r, s);
+  requireActive(r, s, db);
   if (!existing)
     await gh(
       r,
@@ -251,7 +252,8 @@ export async function checkCI(
   if (r.ci?.head !== r.head || r.ci?.workflow !== workflow) {
     r.ci = { head: r.head!, workflow, intentAt: Date.now() };
     // Commit intent before dispatch. Lost responses are reconciled by workflow, unique branch and SHA.
-    db.save(r, 'dispatch_intent', { ...r.ci });
+    if (!db.save(r, 'dispatch_intent', { ...r.ci })) throw new Human('Dispatch interrupted.');
+    requireActive(r, s, db);
     const response = await gh(
       r,
       [
@@ -356,7 +358,7 @@ export async function checkCI(
     'Workflow wait exceeded the run deadline. Retry ci with additional time to continue watching.',
   );
 }
-export async function handoff(r: Run, s: AbortSignal, hold = false) {
+export async function handoff(r: Run, s: AbortSignal, hold = false, db?: Store) {
   if (hold || r.manualApproval) await clean(r, s);
   await identity(r, s);
   let pr = await currentPR(r, s);
@@ -388,7 +390,7 @@ export async function handoff(r: Run, s: AbortSignal, hold = false) {
         'Workflow changed after verification. Inspect ' + r.ci!.url,
       );
   }
-  await publishScreenshots(r, s);
+  requireActive(r, s, db);
   pr = await currentPR(r, s);
   await refreshDescription(r, pr, s);
   const blocker = acceptanceBlocker(r);
@@ -401,7 +403,13 @@ export async function handoff(r: Run, s: AbortSignal, hold = false) {
     if (!pr.isDraft) throw new Human('Move the PR back to draft before continuing manual QA.');
     return;
   }
+  if (r.pendingReviews) {
+    if (!db) throw new Human('Missing review execution state.');
+    await clean(r, s);
+    await finishReviews(r, s, db);
+  }
   pr = await currentPR(r, s);
+  requireActive(r, s, db);
   if (pr.isDraft)
     await gh(
       r,
@@ -411,6 +419,7 @@ export async function handoff(r: Run, s: AbortSignal, hold = false) {
   const reviewer = r.p.github.reviewer;
   if (!reviewer) return;
   pr = await currentPR(r, s);
+  requireActive(r, s, db);
   if (pr.isDraft) throw Error('PR is still a draft');
   const matches = (login?: string) =>
     login?.toLowerCase() === reviewer.toLowerCase();

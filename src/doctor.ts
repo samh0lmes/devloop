@@ -85,6 +85,7 @@ export async function doctor(r: Run, key?: string): Promise<Row[]> {
       check('External browser QA prerequisites', async () => {
         const external = r.p.browser!.external!;
         const problems: string[] = [];
+        if (!external.remoteRevision) problems.push('Configure an independent remoteRevision probe.');
         if ((r.models.qa ?? r.models.implementation).provider !== 'claude') problems.push('the Claude provider is required');
         for (const field of external.login ? (['email', 'password'] as const) : [])
           if (!loginCredential(external.login!, field, r.project)) problems.push(missingLoginMessage(external.login!, field, r.project));

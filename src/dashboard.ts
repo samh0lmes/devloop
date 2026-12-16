@@ -245,7 +245,7 @@ export function dashboardServer(root: string) {
           models: resolveModels(cfg, p, {}),
           qaAgent: !!(p.models?.qa?.provider || cfg.models.qa?.provider),
           customRemediation: !!(p.models?.remediation || cfg.models.remediation),
-          providers: installed(),
+          providers: installed().filter(provider => provider !== 'codex' || p.acknowledgeCodexReads),
           limits: { ...cfg.limits, ...p.limits },
           autoReviews: !!p.autoReviews,
           limitOverrides: Object.keys(p.limits ?? {}),

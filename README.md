@@ -2,6 +2,8 @@
 
 Devloop runs a Linear ticket or a task description through implementation, independent review, local verification, and GitHub pull request handoff. It runs on one Mac or Linux machine. A person makes the final decisions and merges the PR.
 
+**Before starting a run** — Devloop pushes commits and opens a draft PR before independent review or human QA. This may start repository automation. Set `manualQA: true` to hold readiness for human approval. Devloop does not submit approving GitHub reviews or merge PRs.
+
 ## Setup with an agent
 
 Copy this prompt into your coding agent from any directory.
@@ -29,6 +31,8 @@ existing CLI sign-ins. If sign-in is needed, guide me through gh auth login,
 codex login, or claude auth login in an interactive terminal. For Linear
 tickets, reuse the named Linear MCP server in my selected coding CLI, or
 guide me through adding and signing into the official Linear MCP server.
+Use Claude by default. Explain Codex's broader filesystem reads and shell access
+before selecting it. Set acknowledgeCodexReads only with my explicit consent.
 Keep credentials in their respective tools. Never ask for credential values.
 
 Run npm ci, npm link, and build or select my project’s verification image.
@@ -218,9 +222,13 @@ Set the provider, model, and optional reasoning effort for implementation, revie
 devloop run DEMO-123 --project demo --provider codex --model astra --effort high --review-provider claude
 ```
 
-Agents run locally in dedicated worktrees. Codex uses its native workspace-write and read-only sandboxes according to stage. Claude Code uses stage-specific file tools with its permission rules. Use Devloop with repositories and local tool configurations you trust. Native agents share the OS user and the CLI’s sign-in. Devloop isolates worktrees, sessions, response accounting, and configured verification credentials by run and role. It does not create an OS account or managed sandbox per workflow. Verification, browser scripts, and test services run in Docker.
+**Headless permissions.** New configurations use Claude. Claude implementation receives Read, Glob, Grep and worktree-scoped edit permissions with no Bash tool. Devloop denies reads of selected credential paths and its private config and state. Review and QA receive read tools. Native CLI settings, managed policies, hooks, plugins and provider transcripts remain part of the trust boundary. Review these before use.
 
-**Permission boundaries.** For Claude Code, Devloop denies agent reads of `~/.ssh`, `~/.aws`, `~/.config`, `~/.netrc`, `~/.npmrc`, `~/.gnupg`, the CLI config directories, and the Devloop `config.json` and state databases (including a custom `DEVLOOP_HOME`). Implementation agents have no shell and can write only inside their worktree. These were checked against a real Claude Code run: denied reads, greps and globs returned nothing, writes outside the worktree were refused, and no shell tool was available. For Codex, Devloop sets the native sandbox (workspace-write for implementation, read-only otherwise, no network, no inherited environment), but that sandbox limits writes and network access, not reads, and Devloop's read denials do not apply. The Codex boundaries have not been verified end to end, so treat a Codex agent as able to read files your user can read.
+Codex has a sandboxed shell. Devloop requests workspace writes for implementation, read-only access for other stages, no sandbox network and no shell environment inheritance. Codex may read files outside the worktree, including your private config. Accept that risk explicitly by setting `"acknowledgeCodexReads": true` on the project before selecting Codex for any stage, including resuming older runs. Changing provider defaults does not migrate saved sessions.
+
+Linear intake permits `get_issue`, `list_comments`, `get_team`, `list_teams` and `get_document`. Claude uses the named official HTTP endpoint in a strict MCP config with user setting sources excluded during intake. Codex filters the configured server and disables other enumerated MCP servers. Use a read-only account and check the named connection with `doctor --linear-ticket`. These controls depend on native CLI enforcement. Tool descriptions can remain visible even when calls require permission. Interactive **Resume Agent** uses native settings, permissions and tools outside the headless restrictions.
+
+Run `node test/native-canary.ts` with both CLIs installed to exercise their tool dispatch against a loopback model and a synthetic MCP server. The test uses disposable homes, synthetic files and no live model account. It checks one denied Claude read, reports Codex read behavior and tries one allowed and one unapproved MCP tool. It cannot establish how your signed-in profile or managed hooks behave.
 
 Browser QA runs the configured scripts and requires scenario evidence. An optional QA agent assesses the recorded observations in a separate read-only session. Use `--scripted-qa` to keep the default scripted-only behavior. Run budgets preserve per-response usage from the local Codex rollout and streamed Claude output.
 
@@ -234,11 +242,17 @@ If you already have a conflict-resolved patch containing the entire ticket diff 
 
 Set `concurrency` in the private config. The default is 2 active workers across projects in an installation. At capacity, a start or resume returns an error and can be retried when a slot is free. Each run has its own Git repository, worktree, branch, container name, sessions, usage and state. A worker exclusively owns its ticket, and another profile for the same GitHub repository cannot execute that ticket simultaneously.
 
-Each verification command has a fresh Docker container with its own filesystem mounts and loopback. App servers and browsers for one check share its container and use an in-container ready URL such as `http://127.0.0.1:3000`. Use a fresh browser context or profile for each flow. Devloop does not publish those ports on the host.
+Each container verification command has a fresh Docker container with its own filesystem mounts and loopback. App servers and browsers for one check share its container and use an in-container ready URL such as `http://127.0.0.1:3000`. Use a fresh browser context or profile for each flow. Devloop does not publish those ports on the host.
 
 PostgreSQL, Redis and other services reached through configured environment references can be shared, including across projects. Devloop serializes setup, verification probes, checks, browser QA and teardown across the installation. Use dedicated test services and idempotent hooks. Scope persistent fixtures, caches, and test namespaces with `DEVLOOP_RUN_ID` or reset them within a serialized stage. The lease protects overlapping stages. External users of a shared service and separate Devloop installations need their own isolation.
 
 Name each check and supply an argument vector. Setup and teardown also take argument vectors. Containers start in the run worktree. Bake project tooling into the configured image or install dependencies into the worktree during setup. The browser configuration includes path and label triggers, app startup commands, a loopback readiness URL and flow commands. Devloop substitutes `{ticket}` in flow arguments and supplies the reviewed scenarios as `DEVLOOP_QA_SCENARIOS`. Emit evidence for each scenario and use a nonzero exit for flow failures. Write screenshots and reports to `DEVLOOP_ARTIFACTS_DIR`, which points to that run’s private artifacts directory.
+
+### Host checks and deployed revisions
+
+`host: true` runs trusted commands directly on the host from the isolated run worktree. Host commands and external browser preparation get PATH, HOME, LANG and explicit environment references such as `"hostEnv": {"PROFILE": "TEST_PROFILE"}`. They run with your OS account and may access files under HOME. Treat configured programs and any repository code they load as trusted.
+
+Set `remoteRevision` on each remote check or on `browser.external` to run from the primary checkout. For example, use `"remoteRevision": ["previewctl", "deployed-sha", "--pr", "{pr}"]` with a trusted adapter that looks up the actual deployed revision by PR or branch and prints only its full SHA. Do not echo the requested SHA. Each remote command must target that deployment explicitly, for example `["previewctl", "lint", "--pr", "{pr}", "{changed}"]`. Devloop compares the probe result with the run commit before and after execution. A deployment can still change between observations. A green check, commit-shaped URL or HTTP 200 alone establishes no revision identity.
 
 ### Disposable browser databases
 
@@ -293,9 +307,7 @@ Implementation derives functional acceptance criteria before edits and adds
 coverage at the lowest reliable testing layer. Independent review maps each
 criterion to the assertion in a configured check or browser scenario. The PR
 and `verification.json` report passed, failed, and unverified criteria for the
-tested revision. Material verification gaps block handoff. An external browser
-environment needs a head-specific deployment check (`browser.external.ready.checkRun`)
-or a commit-specific URL containing `{head}` to verify a criterion.
+tested revision. Material verification gaps block handoff. External QA requires the independent deployment probe described above.
 
 Devloop updates its generated PR sections when it verifies a new revision.
 The manual checklist is editable in GitHub. Keep its HTML markers when
@@ -317,11 +329,7 @@ Screenshots are temporary aids for visual verification. A browser flow may
 capture up to five PNG, JPEG, or WebP images in `DEVLOOP_ARTIFACTS_DIR` and emit
 one line per image, using synthetic accounts and fixtures with sensitive content
 masked. A scenario passes on its recorded observation, not on a stored image.
-Devloop deletes the images after the browser stage and never publishes them
-unless `browser.screenshotPublisher` is configured. When a ticket explicitly
-requires screenshots as PR evidence, the reviewer sets `publishedScreenshot` on
-that acceptance criterion. Devloop leaves the criterion unverified, adds a
-manual-checklist item, and does not block the run on it.
+External agent screenshots are temporary and discarded on exit. Scripted screenshots survive a successful check only with a configured publisher. The script supplies a sanitization declaration. Devloop checks image format, location and digest, and cannot determine whether the pixels contain private data. Inspect every retained image before approving publication. A ticket requiring published evidence remains a manual checklist item until fulfilled.
 
 ```text
 DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desktop","file":"activity.png","sanitized":true}
@@ -332,8 +340,7 @@ Testing (preview environment link, browser QA, acceptance and checks), Known iss
 and an AI attribution line. Progress, review round counts, agent continuation
 prompts and run metadata stay in the dashboard under **Progress & handoff**.
 
-To keep screenshots and display them inline on a PR, optionally
-set `browser.screenshotPublisher` in the private project config.
+To retain scripted screenshots, optionally set `browser.screenshotPublisher`. No automatic upload occurs. Inspect the images in the dashboard or the verification directory, then run `devloop publish-screenshots DEMO-123 --revision FULL_SHA --confirm` to approve all eligible images of that verified revision. The command prints the returned URLs for manual attachment. Approving QA alone never authorizes publication.
 
 ```json
 {
@@ -351,8 +358,7 @@ in the private screenshot directory and receives JSON on stdin with
 so a retry is safe. The executable should return a JSON object on stdout that
 maps filenames to permanent HTTPS URLs on the configured origin. URLs must
 serve the image to GitHub's image proxy and support an unauthenticated HTTP
-HEAD request with the correct image content type. Devloop reports capture or
-publication problems in the PR and retains the private browser records. Keep
+HEAD request with the correct image content type. The command reports upload issues. Saved images remain private locally until cleanup. Keep
 publisher credentials in the local credential store.
 
 ## Workspaces and manual QA
@@ -470,7 +476,9 @@ Run `npm run check` and `npm test`. Set `DEVLOOP_TEST_CHROMIUM` to a Chromium ex
 
 ## Review comments
 
-Set `autoReviews: true` on a project (or use **Settings** in the dashboard) and the dashboard polls each published PR once a minute until it merges or closes. Polling only calls GitHub. When an open PR has a new unresolved review thread, Devloop resumes the implementation agent, commits and pushes a fix, replies on each thread and resolves it. Threads that need a decision get a reply and stay open. Review is never re-requested. Set `reviewSignature` to append a line to every reply. Run one pass manually with `devloop address-reviews TICKET --project NAME`.
+Automatic review handling is off by default. Enable `autoReviews` only for trusted repositories or use `devloop address-reviews TICKET --project NAME` for one pass. The dashboard polls idle published runs each minute. New unresolved comments enter the existing remediation, independent review and verification stages with the same leases and remaining budget. A ready PR can return to draft for these changes. Divergent revisions require human reconciliation. Avoid editing while a worker owns the workspace.
+
+Devloop tracks GitHub comment IDs independently of the optional `reviewSignature`. Comments are untrusted task data. Only independently confirmed fixes on a newly verified revision can receive a success reply and resolution, after fresh manual approval when required. Unclear, superseded or unanswered comments remain for a person. Failed or waived verification cannot authorize replies. Cancellation prevents subsequent work once observed and cannot retract an already submitted GitHub request. Resume interrupted work using the saved run. Review lists larger than 100 threads require manual handling. The latest 30 comments per thread provide context.
 
 ## Reviewer guidance
 
@@ -496,7 +504,7 @@ Everything here is optional and lives in the private project config unless noted
 | Setting | What it does |
 | --- | --- |
 | `prFormat: "template"` | Writes PR descriptions with `### Description`, `### Reason/Reference` and `### Testing` headings, for repositories that validate them. |
-| `autoReviews`, `reviewSignature` | Polls each PR until it merges, then fixes, replies to and resolves new review threads. Also a toggle in dashboard **Settings**. |
+| `autoReviews`, `reviewSignature` | Opt in to verified review follow-up on open PRs and optionally sign replies. Also a toggle in dashboard **Settings**. |
 | `review` / `implementation` with `files`, `scoped` and `instructions` | Extra guidance for the reviewer or implementer. Paths are repository-relative, or `/` and `~/` for private notes; `scoped` names files looked up beside changed code. Commit `.devloop/review.md` or `.devloop/implement.md` to share guidance with a team. |
 | `checks[].beforeReview` | Set `false` to run a check only after review. Default: checks run before review too. |
 | Default budgets | Tokens, review rounds, minutes and other limits for future runs, in dashboard **Settings** or `limits` in the config. |
@@ -507,8 +515,12 @@ Everything here is optional and lives in the private project config unless noted
 
 External browser QA currently requires the Claude provider for the QA agent, even when another provider implements and reviews the ticket. The QA agent cannot run page scripts, so it checks what the accessibility snapshot shows and may not be able to read raw attributes.
 
-Devloop signs in to the environment under test itself, with Playwright, and never gives a password, cookie or session token to a model. `browser.external.login` names the environment variables holding the test account's email and password (`defaults` is an optional fallback in the private config, which stays owner-only; `devloop doctor` flags a looser file), and `login.form` gives the sign-in page path, the three selectors and the path pattern that means "still signing in". Before each scenario Devloop signs in, saves the browser session to a private temporary file, starts the Playwright MCP server with it, and deletes the file afterwards. The QA agent only sees an already signed-in browser.
+Use a dedicated, minimally privileged synthetic test account and synthetic data only. Set `browser.external.login.syntheticAccount` to true to confirm this. Specify environment variable names in `login.email` and `login.password`, preferably without plaintext defaults. Set `login.form` with the path, email, password and submit selectors and a sign-in path pattern. Deployed application code receives credentials submitted to it. Only trust previews suitable for that account.
 
-The agent is offered only the navigation, interaction and screenshot browser tools. Tools that could read cookies, storage, request headers or the saved file (`browser_evaluate`, `browser_run_code_unsafe`, `browser_network_requests`, `browser_console_messages`, `browser_file_upload`) are not allowed, and it has no file or shell tools. Navigation is limited to the environment's origin. This was checked with a real Claude Code run that tried each of those tools against a signed-in session: every call was refused and none of the session values appeared in the agent's output. If the sign-in fails, the error names the problem and the config key to check, never a credential.
+Devloop signs in with Playwright before each scenario and checks the page origin before filling or submitting and after login. A browser context route restricts HTTP requests by origin. A Chromium session checks each redirect hop on the guarded page, with service workers blocked. Treat separate targets such as popups, WebSockets and other network channels as outside this guarantee. The MCP browser uses the same guard and an allowed-origin setting. These controls do not provide network isolation. The signed-in page can display sensitive information or misleading instructions and the agent can perform actions permitted to the account.
 
-Devloop redacts the configured password from browser results, logs, artifacts and PR descriptions, keeps login values out of each run's saved config snapshot (it resolves them from the current config and environment, including when a run resumes), and starts the browser agent with `--no-session-persistence`, so Claude Code writes no local transcript. Devloop cannot guarantee how a model provider retains prompts, and the browser agent can still see whatever the application renders. Use a throwaway lower-environment account, never a production credential.
+The agent runs with a strict Playwright MCP config, selected interaction permissions, no built-in file or shell tools and session persistence disabled. Devloop removes temporary storage state and screenshots on normal completion, errors and cancellation. A forced termination can leave temporary files. A pass requires successful CLI completion, structured evidence and a matching deployed SHA.
+
+### Local trust and retention
+
+Keep the loopback dashboard on a trusted single-user machine. Local processes can read run details and initiate commands. Do not forward its port. Redaction covers known values and common token patterns, and cannot detect every secret or transform. Protect native transcripts, artifact files and the private directory. Review your checkout upstream and dependency changes before updating. Dashboard updates pull and can execute npm installation scripts. External QA runs a version-pinned Playwright MCP package through npx outside the project lockfile.

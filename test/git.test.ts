@@ -117,11 +117,17 @@ test('snapshot recovery adopts only its own commit and never touches primary che
     'main',
   );
   r.turns += 2;
-  r.summary = { summary: 'Updated the filter.', commitMessage: 'Keep archived exhibits out of active results',
+  const { protectProject } = await import('../src/redact.ts');
+  process.env.DEVLOOP_TEST_WORKSPACE_VALUE = 'synthetic-workspace-value';
+  t.after(() => { delete process.env.DEVLOOP_TEST_WORKSPACE_VALUE; });
+  protectProject({ ...r.p, development: {
+    env: { LOGIN: 'DEVLOOP_TEST_WORKSPACE_VALUE' }, port: 3000, readyPath: '/', start: ['app'],
+  } });
+  r.summary = { summary: 'Updated the filter.', commitMessage: 'Keep archived exhibits out of active results synthetic-workspace-value',
     decisions: [], limitations: [] };
   writeFileSync(join(work(r), 'file'), 'second revision');
   await snapshot(r, signal);
-  assert.equal(await git(['log', '-1', '--format=%s'], signal, work(r)), 'Keep archived exhibits out of active results');
+  assert.equal(await git(['log', '-1', '--format=%s'], signal, work(r)), 'Keep archived exhibits out of active results [redacted]');
   const fixed = r.head;
   r.head = newSha;
   await snapshot(r, signal);
@@ -163,6 +169,7 @@ test('empty snapshot recovery requires a clean worktree and explicit sufficient 
       resolveModels(cfg, p, {}),
       cfg.limits,
     );
+  cfg.projects.demo.acknowledgeCodexReads = true;
   writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
   mkdirSync(r.dir, { recursive: true });
   const db = new Store(join(root, 'demo'));

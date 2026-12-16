@@ -21,6 +21,7 @@ test('detached worker publishes live usage, warns at 80%, kills a still-running 
   const cfg = configSchema.parse(example),
     p = cfg.projects.demo;
   p.limits = { outputTokens: 99 };
+  cfg.projects.demo.acknowledgeCodexReads = true;
   writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
   const r = newRun(root, 'demo', 'DEMO-22', p, resolveModels(cfg, p, {}), {
     ...cfg.limits,

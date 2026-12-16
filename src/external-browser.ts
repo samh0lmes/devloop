@@ -1,5 +1,8 @@
 import { liveLoginForm, loginCredential, missingLoginMessage } from './config.ts';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import restrictOrigin from './browser-origin.ts';
+import { hostAdapter } from './host-check.ts';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -55,8 +58,7 @@ async function waitUntilReady(r: Run, url: string, signal: AbortSignal) {
   throw new Infrastructure('The environment was not ready after ' + timeoutSeconds + ' seconds (' + last + ').');
 }
 
-// The agent drives a browser Devloop has already signed in. It is never given the credentials,
-// and the tools that could read cookies, storage or request headers are not offered to it.
+// The prompt omits credentials. Allow interaction tools without explicit storage or network inspection.
 export const agentBrowserTools = [
   'browser_navigate', 'browser_navigate_back', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_press_key',
   'browser_hover', 'browser_select_option', 'browser_fill_form', 'browser_wait_for', 'browser_take_screenshot',
@@ -80,10 +82,11 @@ function prompt(scenario: Scenario, file: string, url: string, signedIn: boolean
 
 type Login = NonNullable<NonNullable<Run['p']['browser']>['external']>['login'];
 
-/** Signs in with Playwright and saves the browser session. Credentials never leave this function. */
+/** Submit the synthetic credentials to the configured application and save temporary session state. */
 export async function signIn(
   r: Run, login: NonNullable<Login>, url: string, origin: string, stateFile: string, redact: (value: string) => string, signal: AbortSignal,
 ) {
+  if (login.syntheticAccount !== true) throw new Infrastructure('Confirm a dedicated synthetic browser account before sign-in.');
   const email = loginCredential(login, 'email', r.project)!;
   const password = loginCredential(login, 'password', r.project)!;
   const form = login.form ?? liveLoginForm(r.project);
@@ -96,13 +99,20 @@ export async function signIn(
   });
   try {
     signal.throwIfAborted();
-    const context = await browser.newContext();
-    await context.route('**/*', (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const context = await browser.newContext({ serviceWorkers: 'block' });
     const page = await context.newPage();
+    await restrictOrigin({ page }, origin);
+    function checkOrigin() {
+      signal.throwIfAborted();
+      if (new URL(page.url()).origin !== origin) throw failure('unexpected page origin');
+    }
     try {
       await page.goto(url + form.path, { timeout: 60_000 });
+      checkOrigin();
       await page.locator(form.emailSelector).fill(email, { timeout: 15_000 });
+      checkOrigin();
       await page.locator(form.passwordSelector).fill(password, { timeout: 15_000 });
+      checkOrigin();
       await page.locator(form.submitSelector).click({ timeout: 15_000 });
       const signInPath = new RegExp(form.signInPath);
       await page.waitForURL((target) => !signInPath.test(target.pathname), { timeout: 20_000 });
@@ -113,6 +123,7 @@ export async function signIn(
         ? 'the sign-in page did not accept the credentials (still on ' + new URL(page.url()).pathname + ')'
         : (error as Error).name + ' while loading the sign-in page');
     }
+    checkOrigin();
     await context.storageState({ path: stateFile });
     chmodSync(stateFile, 0o600);
   } finally {
@@ -121,14 +132,12 @@ export async function signIn(
 }
 
 export async function runExternalBrowser(
-  r: Run, scenarios: Scenario[], directory: string, redact: (value: string) => string, signal: AbortSignal,
+  r: Run, scenarios: Scenario[], _directory: string, redact: (value: string) => string, signal: AbortSignal,
 ): Promise<Report> {
   const external = r.p.browser!.external!;
-  const deploymentHead = external.ready.checkRun || external.url.includes('{head}') ? r.head : undefined;
-  if (!deploymentHead && r.review?.acceptanceCriteria?.some(({ verification }) =>
-    verification.some(({ kind }) => kind === 'browser'))) {
-    throw new Infrastructure('Configure a deployment check or commit-specific URL to verify browser acceptance on this revision.');
-  }
+  const deploymentHead = r.head;
+  if (!deploymentHead || !external.remoteRevision)
+    throw new Infrastructure('Configure an independent remoteRevision probe before external browser QA.');
   const claude = (r.models.qa ?? r.models.implementation).provider ?? 'codex';
   if (claude !== 'claude') throw new Infrastructure('External browser QA currently requires the Claude provider.');
   const qaModel = (r.models.qa ?? r.models.implementation).model;
@@ -138,49 +147,53 @@ export async function runExternalBrowser(
   const url = resolve(r, external.url).replace(/\/$/, '');
   const origin = new URL(url).origin;
   await waitUntilReady(r, url, signal);
+  const adapter = hostAdapter(r, external, signal);
+  await adapter.verify();
   for (const argv of external.prepare) {
-    const [bin, ...args] = argv.map((arg) => resolve(r, arg));
-    const result = await command(bin, args, { cwd: r.p.repoPath, env: process.env, signal, ms: 600_000 });
+    const result = await adapter.run(argv);
     if (result.code) throw new Infrastructure('Prepare command failed: ' + redact((result.out + result.err).slice(-500)));
   }
 
-  const screenshots = join(directory, 'screenshots');
-  mkdirSync(screenshots, { recursive: true, mode: 0o700 });
   const scratch = mkdtempSync(join(tmpdir(), 'devloop-browser-'));
   const lines: string[] = [];
   const stateFile = join(scratch, 'session.json');
   try {
+    writeFileSync(join(scratch, 'browser.json'), JSON.stringify({ browser: { contextOptions: { serviceWorkers: 'block' } } }), { mode: 0o600 });
     const mcp = join(scratch, 'mcp.json');
-    writeFileSync(mcp, JSON.stringify({ mcpServers: { playwright: { command: 'npx', args: [
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { playwright: { command: 'npx', env: { DEVLOOP_BROWSER_ORIGIN: origin }, args: [
       '-y', '@playwright/mcp@0.0.87', '--browser', 'chrome', '--headless', '--isolated',
-      '--output-dir', screenshots, '--allowed-origins', origin, ...(login ? ['--storage-state', stateFile] : [])] } } }), { mode: 0o600 });
+      '--output-dir', scratch, '--init-page', fileURLToPath(new URL('./browser-origin.ts', import.meta.url)),
+      '--config', join(scratch, 'browser.json'), '--allowed-origins', origin, ...(login ? ['--storage-state', stateFile] : [])] } } }), { mode: 0o600 });
     const schema = JSON.stringify(z.toJSONSchema(verdict, { target: 'draft-7' }));
     for (const scenario of scenarios) {
       const file = scenario.id.replace(/[^\w-]/g, '-').slice(0, 60) + '.png';
       let report: z.infer<typeof verdict>;
       // A fresh sign-in per scenario keeps scenarios independent and the session from expiring mid-run.
+      await adapter.verify();
       if (login) await signIn(r, login, url, origin, stateFile, redact, signal);
       try {
         const result = await command('claude', [
           '-p', '--no-session-persistence', ...(qaModel !== 'default' ? ['--model', qaModel] : []), '--output-format', 'json', '--json-schema', schema, '--strict-mcp-config', '--mcp-config', mcp,
           '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', agentBrowserTools.join(','),
-          '--setting-sources', 'user', '--max-turns', '40',
+          '--setting-sources', '', '--max-turns', '40',
         ], { cwd: scratch, env: agentEnv(), input: prompt(scenario, file, url, !!login), signal,
           ms: Math.min(r.limits.commandSeconds * 1000, 900_000), limit: 8_000_000 });
-        report = verdict.parse(JSON.parse(result.out).structured_output);
+        if (result.code) throw new Infrastructure('Browser process failed.');
+        const completed = z.object({
+          type: z.literal('result'), subtype: z.literal('success'), is_error: z.literal(false), structured_output: verdict,
+        }).safeParse(JSON.parse(result.out));
+        if (!completed.success) throw new Infrastructure('Incomplete browser result.');
+        report = completed.data.structured_output;
       } catch (error) {
         if (signal.aborted) throw error;
         report = { status: 'blocked', observed: 'The browser agent did not finish: ' + redact((error as Error).message).slice(0, 200) };
       }
       rmSync(stateFile, { force: true });
-      // Playwright MCP resolves a screenshot `filename` against its cwd (the scratch dir), not --output-dir.
-      if (existsSync(join(scratch, file))) renameSync(join(scratch, file), join(screenshots, file));
       lines.push('DEVLOOP_QA ' + JSON.stringify({ id: scenario.id, status: report.status, observed: redact(report.observed) }));
-      if (existsSync(join(screenshots, file)))
-        lines.push('DEVLOOP_SCREENSHOT ' + JSON.stringify({ scenario: scenario.id, label: 'Browser QA: ' + scenario.id.slice(0, 80), file, sanitized: true }));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+  await adapter.verify();
   return { deploymentHead, code: 0, out: lines.join('\n') + '\n', err: '' };
 }

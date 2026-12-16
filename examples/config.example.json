@@ -6,7 +6,7 @@
   },
   "models": {
     "implementation": {
-      "provider": "codex"
+      "provider": "claude"
     }
   },
   "limits": {

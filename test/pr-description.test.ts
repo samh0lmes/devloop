@@ -166,9 +166,11 @@ test('screenshots are temporary: captured for verification, never shown in the P
   ];
   const flow = { paths: [], labels: [], start: [], flows: [] };
   r.p.browser = { ...flow, screenshotPublisher: { origin, argv: hook(origin + '/activity.png?token=short-lived') } };
+  r.approval = head;
+  await assert.rejects(publishScreenshots(r, signal, ''), /explicit approval/);
   discardScreenshots(r);
   assert.equal(r.qaArtifacts.images.length, 1);
-  await publishScreenshots(r, signal, async () => true);
+  await publishScreenshots(r, signal, head, async () => true);
   assert.equal(r.qaArtifacts.images[0].url, undefined);
   const pending = acceptanceVerification(r)!.criteria[0];
   assert.equal(pending.status, 'unverified');
@@ -176,7 +178,7 @@ test('screenshots are temporary: captured for verification, never shown in the P
   assert.match(body(r), /\[ \] Attach screenshots for evidence to the PR/);
   assert.doesNotMatch(body(r), /Merge blocker — acceptance verification is incomplete/);
   r.p.browser!.screenshotPublisher!.argv = hook(origin + '/activity.png');
-  await publishScreenshots(r, signal, async () => true);
+  await publishScreenshots(r, signal, head, async () => true);
   assert.equal(acceptanceVerification(r)!.criteria[0].status, 'passed');
   assert.doesNotMatch(body(r), /images.example.test|!\[/);
 });

@@ -22,17 +22,17 @@ export function startReviewWatch(root: string, intervalMs = 60_000) {
       for (const [name, project] of Object.entries(cfg.projects)) {
         if (!project.autoReviews || !existsSync(join(root, name, 'state.sqlite'))) continue;
         const db = new Store(join(root, name), true);
-        const runs = db.all().filter((r) => r.pr && ['done', 'awaiting_manual_qa'].includes(r.status));
+        const runs = db.all().filter((r) => r.pr && !r.pendingReviews && ['done', 'awaiting_manual_qa'].includes(r.status));
         db.db.close();
         for (const r of runs) {
           if (finished.has(r.id) || (failed.get(r.id) ?? 0) > Date.now()) continue;
           try {
-            const seen = await pullState(r, AbortSignal.timeout(30_000), project.reviewSignature);
+            const seen = await pullState(r, AbortSignal.timeout(30_000));
             if (seen.state === 'MERGED' || seen.state === 'CLOSED') { finished.add(r.id); continue; }
             if (!seen.threads.length) continue;
             await new Promise<void>((resolve, reject) => execFile(process.execPath, [
               fileURLToPath(new URL('./cli.ts', import.meta.url)), 'address-reviews', '--project', name, '--', r.key,
-            ], { env: { ...process.env, DEVLOOP_HOME: root }, timeout: 35 * 60_000 },
+            ], { env: { ...process.env, DEVLOOP_HOME: root } },
             (error, _out, err) => error ? reject(Error(err.trim().slice(-500) || error.message)) : resolve()));
           } catch (error) {
             failed.set(r.id, Date.now() + RETRY_AFTER_FAILURE_MS);

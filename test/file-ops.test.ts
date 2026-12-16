@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { symlinkSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema, example, resolveModels } from '../src/config.ts';
@@ -39,4 +39,14 @@ test('file operations reject escapes, .git and existing destinations', async () 
   await assert.rejects(applyFileOps(r, [{ op: 'delete', path: '/etc/passwd' }], signal()), /repository-relative/);
   await assert.rejects(applyFileOps(r, [{ op: 'delete', path: '.git/config' }], signal()), /not allowed/);
   await assert.rejects(applyFileOps(r, [{ op: 'move', path: 'shim.rb', to: 'spec/old/a_spec.rb' }], signal()), /already exists/);
+});
+
+test('literal pathspecs and missing parents below a symlink cannot broaden an operation', async () => {
+  const {r, dir} = repo();
+  const outside = mkdtempSync(join(tmpdir(),'devloop-outside-'));
+  symlinkSync(outside, join(dir,'link'));
+  await assert.rejects(applyFileOps(r,[{op:'move',path:'shim.rb',to:'link/new/file'}],signal()), /escapes/);
+  assert.equal(existsSync(join(outside,'new')),false);
+  await applyFileOps(r,[{op:'delete',path:'*.rb'}],signal());
+  assert.ok(existsSync(join(dir,'shim.rb')));
 });

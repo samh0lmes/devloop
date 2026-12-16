@@ -317,3 +317,26 @@ test('precheck results from an earlier revision are never reused', async (t) => 
   assert.deepEqual(priors[0], []); // The second revision's own (empty) precheck, not the failing first one.
   assert.equal(f.r.precheck?.head, f.r.head);
 });
+
+test('queued GitHub feedback uses the ordinary engine and waits for fresh manual QA', async t => {
+  const { queueReviews } = await import('../src/reviews.ts');
+  const f = fixture(t, () => ({ ...verdict([]), verifiedComments: ['feedback'] }));
+  const { r } = f;
+  r.p = { ...r.p, manualQA: true };
+  r.base = 'base';
+  r.head = r.publishedHead = r.manualApproval = 'original';
+  r.pr = 'https://example.invalid/pr/1';
+  r.status = 'done';
+  r.stage = 'done';
+  queueReviews(r, { state: 'OPEN', head: 'original', draft: false, threads: [
+    { id: 'thread', comment: 'feedback', messages: ['Fix this.'], path: 'example.ts', line: 1 },
+  ] });
+  await f.run();
+  assert.deepEqual(f.calls, ['impl:review', 'precheck', 'review', 'checks', 'publish', 'handoff']);
+  assert.equal(r.status, 'awaiting_manual_qa', r.reason);
+  assert.equal(r.manualApproval, undefined);
+  assert.equal(r.verified, r.head);
+  assert.equal(r.approval, r.head);
+  assert.deepEqual(r.review?.verifiedComments, ['feedback']);
+  assert.ok(r.pendingReviews);
+});

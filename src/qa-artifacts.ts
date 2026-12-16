@@ -64,7 +64,9 @@ async function imageAvailable(url: URL, signal: AbortSignal) {
   return response.ok && /^image\/(png|jpeg|webp)(?:;|$)/i.test(response.headers.get('content-type') ?? '');
 }
 
-export async function publishScreenshots(r: Run, signal: AbortSignal, available = imageAvailable) {
+export async function publishScreenshots(r: Run, signal: AbortSignal, approvedHead: string, available = imageAvailable) {
+  if (!approvedHead || approvedHead !== r.head || r.p.browser?.external || r.approval !== approvedHead)
+    throw Error('Screenshot publication requires explicit approval of a reviewed scripted revision.');
   const qa = r.qaArtifacts;
   if (!r.head || qa?.head !== r.head || r.verified !== r.head || !qa.images.length) return;
   const publisher = r.p.browser?.screenshotPublisher;
@@ -113,10 +115,10 @@ export async function publishScreenshots(r: Run, signal: AbortSignal, available 
   }
 }
 
-// Screenshots are temporary aids. Without a configured publisher nothing reads them later, so delete them.
-export function discardScreenshots(r: Run) {
+// Only successful scripted checks can retain images for later human approval.
+export function discardScreenshots(r: Run, force = false) {
   const qa = r.qaArtifacts;
-  if (!qa || r.p.browser?.screenshotPublisher) return;
+  if (!qa || (!force && !r.p.browser?.external && r.p.browser?.screenshotPublisher)) return;
   rmSync(join(qa.directory, 'screenshots'), { recursive: true, force: true });
   qa.images = [];
   qa.issues = [];

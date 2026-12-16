@@ -103,8 +103,9 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   if (browserCase === 'external') p.browser = {
     labels: [], paths: [], start: [], flows: [],
     external: {
+      remoteRevision: ['git', '--git-dir', remote, 'rev-parse', '{branch}'],
       url: site!.origin, ready: { checkRun: 'Preview deploy', path: '/up', timeoutSeconds: 60 }, prepare: [],
-      login: { email: 'LEAK_EMAIL', password: 'LEAK_PASSWORD', form, defaults: { email: 'qa@example.test', password: SENTINEL } },
+      login: { syntheticAccount: true, email: 'LEAK_EMAIL', password: 'LEAK_PASSWORD', form, defaults: { email: 'qa@example.test', password: SENTINEL } },
     },
   };
   g(['remote', 'add', 'origin', 'https://github.com/fixture/main.git']);
@@ -202,7 +203,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
  const state=JSON.parse(mcp).mcpServers.playwright.args,stateFile=state[state.indexOf('--storage-state')+1];
  const stateText=fs.existsSync(stateFile)?fs.readFileSync(stateFile,'utf8'):'';
  fs.appendFileSync(root+'/claude-calls',JSON.stringify({args,env:process.env,prompt,mcp,stateFile,stateMode:fs.existsSync(stateFile)?(fs.statSync(stateFile).mode&0o777).toString(8):null,signedIn:stateText.includes(${JSON.stringify(SESSION)})})+'\\n');
- console.log(JSON.stringify({structured_output:{status:'passed',observed:'Signed in and read the value'}}));
+ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,structured_output:{status:'passed',observed:'Signed in and read the value'}}));
  `);
   file('codex', header + `
  const cwd=process.cwd();

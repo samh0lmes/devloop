@@ -158,10 +158,10 @@ export const projectSchema = z.strictObject({
   checks: z.array(z.strictObject({
     name: z.string().min(1),
     argv,
-    // Run on this machine instead of in the verification image, for example a remote
-    // runner such as `my-remote-lint`. {changed} expands to the changed files, and
-    // {pr}, {head}, {branch} and {ticket} are substituted.
+    // Host checks use the worktree. A remote adapter must independently identify its deployment.
     host: z.boolean().optional(),
+    remoteRevision: argv.optional(),
+    hostEnv: z.record(envKey, envKey).optional(),
     // Set false for a check that should only run after review (for example a slow suite).
     beforeReview: z.boolean().optional(),
     extensions: z.array(z.string().regex(/^\.\w+$/)).optional(),
@@ -186,10 +186,13 @@ export const projectSchema = z.strictObject({
           timeoutSeconds: z.int().min(30).max(3600).default(900),
         }).default({ path: '/', timeoutSeconds: 900 }),
         prepare: z.array(argv).default([]),
+        remoteRevision: argv.optional(),
+        hostEnv: z.record(envKey, envKey).optional(),
         // Names of environment variables holding a throwaway test account. Devloop signs in
         // itself with `form` and gives the agent only the resulting browser session, never the password.
         login: z.strictObject({
           email: envKey,
+          syntheticAccount: z.literal(true),
           password: envKey,
           form: z.strictObject({
             path: z.string().regex(/^\/[^\s]*$/),
@@ -212,6 +215,7 @@ export const projectSchema = z.strictObject({
       }).optional(),
     })
     .optional(),
+  acknowledgeCodexReads: z.boolean().optional(),
   manualQA: z.boolean().optional(),
   // 'template' writes ### Description, ### Reason/Reference and ### Testing headings.
   prFormat: z.enum(['devloop', 'template']).optional(),
@@ -251,6 +255,9 @@ export const configSchema = z
   .superRefine(({ projects }, ctx) => {
     const networks = new Set<string>();
     for (const [name, project] of Object.entries(projects)) {
+      const names = project.checks.map(check => check.name);
+      if (new Set(names).size !== names.length || names.some(name => ['Browser QA', 'Independent browser QA', 'Browser evidence assessment'].includes(name)))
+        ctx.addIssue({code: 'custom', path: ['projects', name, 'checks'], message: 'Use unique check names distinct from browser results.'});
       const network = project.network ?? 'devloop-' + name;
       if (networks.has(network))
         ctx.addIssue({
@@ -319,6 +326,10 @@ export function resolveModels(
     remediation: select('remediation', implementation),
     qa: select('qa', { provider: agentProvider(implementation) }),
   };
+}
+export function checkProviderAccess(project: Project, models: StageModels) {
+  if (!project.acknowledgeCodexReads && Object.values(models).some(m => agentProvider(m) === 'codex'))
+    throw Error('Codex can run sandboxed commands and read files outside the worktree. To accept this risk set acknowledgeCodexReads: true on this project, or select Claude for all stages.');
 }
 export function validateModels(models: StageModels, catalog: Catalog, qa = false) {
   const stages = qa ? stageNames : stageNames.filter((stage) => stage !== 'qa');

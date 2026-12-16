@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { realpathSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema, example, resolveModels } from '../src/config.ts';
@@ -10,7 +10,7 @@ import { runHostCheck } from '../src/host-check.ts';
 import { newRun } from '../src/state.ts';
 
 function repo() {
-  const root = mkdtempSync(join(tmpdir(), 'devloop-host-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'devloop-host-')));
   const cfg = configSchema.parse(example);
   const p = cfg.projects.demo;
   const r = newRun(root, 'demo', 'DEMO-9', p, resolveModels(cfg, p, {}), cfg.limits);
@@ -59,4 +59,28 @@ test('a changed file whose name starts with a dash is never passed as an option'
   const argv: string[] = JSON.parse(result.output.trim().split('\n')[0]);
   assert.ok(argv.includes('./--env=prod.rb'));
   assert.ok(argv.every((arg) => !arg.startsWith('-')));
+});
+
+test('local host commands see the run revision and only declared environment references', async t => {
+  const r = repo();
+  process.env.DEVLOOP_FIXTURE_SECRET = 'synthetic';
+  t.after(() => { delete process.env.DEVLOOP_FIXTURE_SECRET; });
+  const result = await runHostCheck(r, { ...base, hostEnv: { EXPLICIT: 'DEVLOOP_FIXTURE_SECRET' },
+    argv: ['node', '-e', 'console.log([process.cwd(),process.env.EXPLICIT,process.env.DEVLOOP_FIXTURE_SECRET].join("|"))'] },
+    AbortSignal.timeout(5000), v => v);
+  assert.equal(result.output.trim(), [work(r), 'synthetic', ''].join('|'));
+  r.head = r.base;
+  await assert.rejects(runHostCheck(r, { ...base, argv: ['node','--version'] }, AbortSignal.timeout(5000), v=>v), /revision changed/);
+});
+
+test('remote adapters must independently report the target SHA before and after execution', async () => {
+  const r = repo();
+  const remoteRevision = ['node','-e','console.log(require("fs").readFileSync("deployed","utf8"))','{branch}'];
+  const run = (script: string) => runHostCheck(r, { ...base, remoteRevision,
+    argv: ['node','-e',script,'{branch}'] }, AbortSignal.timeout(5000), v => v);
+  assert.ok(r.head);
+  writeFileSync(join(r.p.repoPath, 'deployed'), r.head);
+  assert.equal((await run('console.log(process.cwd())')).output.trim(), r.p.repoPath);
+  await assert.rejects(run('require("fs").writeFileSync("deployed","stale")'), /Remote revision/);
+  await assert.rejects(run('process.exit(1)'), /Remote revision/);
 });
