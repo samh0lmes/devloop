@@ -969,7 +969,8 @@ function acceptanceSection(data) {
   if (report.head) section.append(el('p', '', 'Revision ' + report.head));
   const list = el('ul');
   for (const criterion of report.criteria) {
-    const item = el('li', '', criterion.id + ' · ' + criterion.status + ' — ' + criterion.outcome);
+    const label = criterion.reported ? 'confirmed by developer · automation incomplete' : criterion.status;
+    const item = el('li', '', criterion.id + ' · ' + label + ' — ' + criterion.outcome);
     const evidence = el('ul');
     for (const entry of criterion.evidence) {
       evidence.append(el('li', '', entry.name + ' · ' + entry.status + ' — ' + entry.assertion +

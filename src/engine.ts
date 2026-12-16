@@ -1,5 +1,5 @@
 import type { actions } from './actions.ts';
-import { acceptanceBlocker, checksComplete, coverageFinding } from './acceptance.ts';
+import { acceptanceBlocker, checksComplete, coverageFinding, retainHumanReports } from './acceptance.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
 import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
@@ -251,10 +251,14 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
           results: r.checks,
         });
       }
+      retainHumanReports(r);
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
       if (failed.length && r.verificationDeferral?.head === r.head)
         throw new Human('Configured checks failed. Fix them before manual QA: ' + failed.map(c => c.name).join(', '));
       if (failed.length) return fix(r, JSON.stringify(failed), 'check');
+      const blocked = r.checks.find(c => c.status === 'blocked' && c.name !== 'Browser QA');
+      if (blocked && r.verificationDeferral?.head === r.head)
+        throw new Infrastructure('Configured check could not run: ' + blocked.name + '. Inspect the check details before retrying.');
       const blocker = acceptanceBlocker(r);
       if (blocker) throw new Infrastructure(blocker);
       if (r.checks.some(({ name, status }) => name === 'Browser QA' && status === 'blocked'))
@@ -291,7 +295,9 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       await a.handoff(hold);
       if (hold) {
         r.status = 'awaiting_manual_qa';
-        r.reason = r.verificationDeferral && r.verificationDeferral.head === r.head
+        r.reason = r.verificationDeferral?.humanReported && r.verificationDeferral.head === r.head
+          ? 'Developer confirmations recorded. Review the draft and remaining manual QA items.'
+          : r.verificationDeferral && r.verificationDeferral.head === r.head
           ? 'Verify the deferred criteria manually before approval: ' + r.verificationDeferral.criteria.join(', ')
           : 'Review the tested revision before marking the PR ready.';
         return 'handoff';

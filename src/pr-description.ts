@@ -71,6 +71,8 @@ function nextStep(r: Run) {
   if (acceptanceBlocker(r)) return 'Resolve the functional verification gaps listed under Acceptance verification.';
   if (!checksComplete(r)) return 'Complete the configured verification checks.';
   if (r.p?.github.workflow && ci?.conclusion !== 'success') return 'Wait for GitHub Actions to pass on this revision.';
+  if (r.verificationDeferral?.humanReported && r.verificationDeferral.head === r.head)
+    return 'Developer confirmations recorded. Review the draft and any remaining manual QA items.';
   if (r.verificationDeferral && r.verificationDeferral.head === r.head)
     return 'Verify deferred acceptance criteria manually before approving this draft.';
   if (r.status === 'awaiting_manual_qa' || (r.stage === 'handoff' && (r.p?.manualQA ?? !!r.p?.development) && r.manualApproval !== r.head))

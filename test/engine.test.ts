@@ -1,3 +1,4 @@
+import { verificationId } from '../src/decisions.ts';
 import { acceptanceBlocker, acceptanceVerification, checksComplete, coverageFinding, deferrableCriteria, deferVerification } from '../src/acceptance.ts';
 import { reconcile as reconcileFindings } from '../src/findings.ts';
 import { body } from '../src/pr-description.ts';
@@ -916,4 +917,60 @@ test('deferral excludes browser gaps and configured checks', async t => {
   await run();
   assert.equal(r.stage, 'checks');
   assert.deepEqual(deferrableCriteria(r, db), []);
+});
+
+function confirmedFixture(t: Parameters<typeof fixture>[0]) {
+  const f = fixture(t);
+  const { r, a } = f;
+  r.head = r.publishedHead = r.approval = 'reviewed';
+  r.stage = 'checks';
+  r.rounds = 4;
+  r.pr = 'https://example.invalid/pr/1';
+  r.dependencies = [
+    { key: 'migration', scope: 'verification', checks: [], blocksProgress: false, description: 'Migration complete.' },
+    { key: 'missing-runner', scope: 'verification', checks: ['check:spec/refund_spec.rb'], blocksProgress: false,
+      verificationMode: 'runner', description: 'Specs unavailable.' },
+  ];
+  r.decisions = r.dependencies.map(d => ({ stage: 'implement', head: r.head, at: new Date().toISOString(),
+    response: 'Confirmed', verification: { id: verificationId(r, 3, d), yes: true } }));
+  r.review = { ...ok, acceptanceCriteria: [
+    { ...refundCriterion, verification: [refundCheck], gap: 'Unexecuted (spec/refund_spec.rb).' },
+    { id: 'balance', outcome: 'Balance changes.', verification: [], gap: 'Dependency missing-runner.' },
+  ] };
+  a.checks = async () => [{ name: refundCheck.name, exit: 0, output: 'ok' }];
+  return f;
+}
+
+test('human reports allow draft handoff after mapped checks pass without certifying the revision', async t => {
+  const { r, run, calls } = confirmedFixture(t);
+  await run();
+  assert.equal(r.status, 'awaiting_manual_qa', r.reason);
+  assert.equal(r.verified, undefined);
+  assert.equal(r.manualApproval, undefined);
+  assert.ok(checksComplete(r));
+  assert.match(body(r), /Developer confirmed/);
+  assert.ok(!calls.includes('impl'));
+  r.head = 'another';
+  assert.ok(acceptanceBlocker(r));
+});
+
+test('human reports never clear a blocked configured check', async t => {
+  const { r, a, run, calls } = confirmedFixture(t);
+  a.checks = async () => [{ name: refundCheck.name, exit: null, status: 'blocked', output: 'missing setup' }];
+  await run();
+  assert.equal(r.status, 'blocked');
+  assert.match(r.reason, /Unit tests/);
+  assert.ok(!calls.includes('publish'));
+});
+
+test('unrelated gaps, changed prerequisites and negative answers still block', async t => {
+  for (const change of ['unrelated', 'changed', 'negative']) {
+    const { r, run, calls } = confirmedFixture(t);
+    if (change === 'unrelated') r.review!.acceptanceCriteria![0].gap = 'Other service unavailable.';
+    if (change === 'changed') r.dependencies![0].description = 'Different requirement.';
+    if (change === 'negative') r.decisions![0].verification!.yes = false;
+    await run();
+    assert.equal(r.status, 'blocked', change);
+    assert.ok(!calls.includes('publish'));
+  }
 });

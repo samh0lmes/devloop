@@ -160,6 +160,10 @@ export function repeatedDecisionError(question: HumanQuestion) {
 
 export const repeatedDependency = 'The agent repeated a deferred dependency and produced no new revision. Inspect the saved decision and worktree before retrying.';
 
+export function verificationId(r: Run, round: number, dependency: Dependency) {
+  return createHash('sha256').update(JSON.stringify([r.head, round, dependency])).digest('hex');
+}
+
 export function verificationQuestions(r: Run) {
   if (r.status !== 'blocked' || r.stage !== 'implement' || r.reason !== repeatedDependency ||
       !r.head || r.head !== r.publishedHead || r.pendingInput || r.pendingReviews ||
@@ -174,7 +178,7 @@ export function verificationQuestions(r: Run) {
       : /\bbackfill\b/i.test(dependency.description)
         ? 'Was the backfill run, and did you verify all the conditions below?'
         : 'Can you confirm this prerequisite is satisfied?';
-    const id = createHash('sha256').update(JSON.stringify([r.head, r.rounds, dependency])).digest('hex');
+    const id = verificationId(r, r.rounds, dependency);
     const answer = r.decisions?.findLast(d => d.verification?.id === id)?.verification?.yes;
     return { id, question, detail: dependency.description, checks: runner ? checks : [], answer };
   });
