@@ -23,6 +23,8 @@ const browserScenarioId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const acceptanceCriterion = z.strictObject({
   id: browserScenarioId,
   outcome: z.string().trim().min(1).max(400),
+  // True only when the ticket explicitly requires screenshots published as PR evidence.
+  publishedScreenshot: z.boolean().optional(),
 });
 const verificationReference = z.strictObject({
   kind: z.enum(['check', 'browser']),

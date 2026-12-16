@@ -47,13 +47,8 @@ test('acceptance outcomes distinguish stale, failed, and passed evidence by revi
   r.checksHead = r.head;
   r.checks[0].exit = 1;
   r.browserEvidence.head = r.head!;
-  assert.deepEqual(statuses(), ['unverified', 'failed']);
-  assert.match(acceptanceVerification(r)?.criteria[0].evidence[0].reason ?? '', /screenshot/);
-  assert.equal(browserQAPassed(r), false);
-
-  r.qaArtifacts = { head: r.head!, directory: '/tmp', issues: [], images: [
-    { scenario: 'filter', label: 'Filtered results', file: 'filter.png', digest: 'fixture' },
-  ] };
+  assert.deepEqual(statuses(), ['passed', 'failed']);
+  // A passed browser scenario needs no stored image: visual verification is the observation.
   r.checks[0].exit = 0;
   assert.deepEqual(statuses(), ['passed', 'passed']);
   assert.ok(browserQAPassed(r));

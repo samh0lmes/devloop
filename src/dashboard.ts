@@ -30,6 +30,7 @@ import { privateJSON, protectProject } from './redact.ts';
 import { feedbackImageType } from './feedback-image.ts';
 import { installed } from './doctor.ts';
 import { editorCommand, executable, workspacePath, workspaceReady, workspaceURL, workspaceSession, workspaceAgentActive } from './workspace.ts';
+import { orchestration } from './pr-description.ts';
 
 const exec = promisify(execFile);
 const files = new Map([
@@ -323,6 +324,7 @@ export function dashboardServer(root: string) {
             return {
               run: r, detail: show(r, db),
               latestReview: latestReview(r, db),
+              orchestration: orchestration(r),
               logs,
               older: more ? logs.at(-1)?.n : null,
             };

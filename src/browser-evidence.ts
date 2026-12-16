@@ -15,8 +15,8 @@ export const browserInstructions = [
   'Emit passed only after observing the expected result in a browser. Use synthetic data and keep observations brief and free of secrets. A blocked result leaves QA unverified. A failed assertion enters the fix loop, even when the flow exits zero.',
   'Verify relevant user workflows, controls, navigation, state changes after reload or return, and meaningful error states. Use representative fixtures that make wrong behavior detectable and assert the outcome after each relevant action. Use lower-level tests for exhaustive backend edge cases.',
   'Check objective defects including clipping, overflow, overlap, broken responsive layouts, and inconsistent component use against existing repository UI conventions. Leave subjective product judgment to humans.',
-  'Mark representative UI states with screenshot: true in the plan (up to five). For browser changes, save up to five representative PNG, JPEG, or WebP screenshots in DEVLOOP_ARTIFACTS_DIR. Use synthetic accounts and data, and mask any sensitive content before capturing.',
-  'For each captured image emit DEVLOOP_SCREENSHOT followed by a space and JSON with scenario (reviewed ID), label (screen and state), file (basename), and sanitized: true. Emit browser evidence: provider only when the configured sandbox provider was actually exercised.',
+  'Screenshots are temporary aids for visual verification. Devloop deletes them after the run and never publishes them. Visual verification means the browser observation describes what was seen; it does not need a stored image. Use synthetic accounts and data, and mask any sensitive content before capturing.',
+  'Set publishedScreenshot: true on an acceptance criterion only when the ticket explicitly requires screenshots as PR evidence. Devloop leaves that criterion for the human to complete. Emit browser evidence: provider only when the configured sandbox provider was actually exercised.',
 ].join('\n');
 
 export function assessBrowserEvidence(
@@ -125,18 +125,11 @@ export function browserQA(r: Run) {
   return assessBrowserEvidence(r.head, plan, '', undefined, deferred);
 }
 
-export function missingBrowserScreenshots(r: Run) {
-  const images = r.head && r.qaArtifacts?.head === r.head ? r.qaArtifacts.images : [];
-  return (browserQA(r)?.scenarios ?? []).filter(({ id, status, screenshot }) =>
-    status === 'passed' && screenshot && !images.some((image) => image.scenario === id),
-  );
-}
-
 export function browserQAPassed(r: Run) {
   const evidence = browserQA(r);
   const plan = r.review?.browserScenarios ?? [];
   if (!evidence || evidence.issues.length || !plan.length ||
-      evidence.scenarios.length !== plan.length || missingBrowserScreenshots(r).length) return false;
+      evidence.scenarios.length !== plan.length) return false;
   if (r.qaAgent && (r.qaAssessment?.head !== r.head || r.qaAssessment?.findings.length))
     return false;
   return evidence.scenarios.every(
