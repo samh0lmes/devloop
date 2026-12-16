@@ -342,7 +342,7 @@ DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desk
 ```
 
 The PR description follows the project's template: Description, Reason/Reference,
-Testing (preview environment link, browser QA, acceptance and checks), Known issues
+Testing (preview environment link, browser QA, acceptance and checks), an optional manual QA checklist
 and an AI attribution line. Progress, review round counts, agent continuation
 prompts and run metadata stay in the dashboard under **Progress & handoff**.
 
@@ -379,8 +379,7 @@ is active and the run's editing actions are unavailable.
 
 Set `manualQA: true` in the private project profile to require manual approval
 after automated checks. A configured `development` environment also enables
-manual QA by default. After verification, the draft waits at **Awaiting
-manual QA**. Inspect the running app, recorded evidence, screenshots, and the
+manual QA by default. After verification, the worker stops. The draft appears under **Ready for human review** with an **Awaiting manual QA** badge. Inspect the running app, recorded evidence, screenshots, and the
 manual checklist. The checklist focuses on visual quality, copy, interaction
 quality, and product judgment. An explicitly documented functional exception
 includes the reason it cannot reasonably be automated and remains visible as a

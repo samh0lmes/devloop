@@ -497,28 +497,28 @@ async function refresh() {
     $('#error').hidden = true;
     $('#new').disabled = !next.projects.length;
     $('#settings').disabled = !next.projects.length;
-    const att = next.runs.filter(needsInput),
+    const readyForReview = (r) => r.status === 'awaiting_manual_qa' || (r.status === 'done' && r.pr);
+    const review = next.runs.filter(readyForReview),
+      att = next.runs.filter((r) => needsInput(r) && !readyForReview(r)),
       running = next.runs.filter(active),
-      past = next.runs.filter((r) => !needsInput(r) && !active(r));
+      past = next.runs.filter((r) => !needsInput(r) && !active(r) && !readyForReview(r));
     $('#count-running').textContent = running.filter(
       (r) => r.status === 'running',
     ).length;
     $('#count-attention').textContent = att.length;
-    $('#count-pr').textContent = past.filter(
-      (r) => r.status === 'done' && renderPR(r),
-    ).length;
+    $('#count-pr').textContent = review.length;
     document.title = (att.length ? '(' + att.length + ') ' : '') + 'Devloop';
     section('#attention', 'Needs your attention', att);
     section('#active', 'Active runs', running, 'No active runs.');
     section(
       '#prs',
       'Ready for human review',
-      past.filter((r) => r.status === 'done' && r.pr),
+      review,
     );
     section(
       '#history',
       'Finished runs',
-      past.filter((r) => r.status !== 'done' || !r.pr),
+      past,
     );
   } catch (e) {
     if (id !== refreshId) return;

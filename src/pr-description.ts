@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { browserQA, browserQAPassed, outstandingVerification } from './browser-evidence.ts';
-import { verificationMode } from './decisions.ts';
+import { browserQA, browserQAPassed } from './browser-evidence.ts';
 import { acceptanceBlocker, acceptanceVerification, checksComplete, humanChecklist } from './acceptance.ts';
 import { redact } from './redact.ts';
 import { pullNumber } from './reviews.ts';
@@ -14,7 +13,6 @@ function line(value: string, max = 260) {
   return excerpt.replace(/[\\`*_\[\]]/g, '\\$&').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 const list = (items: string[]) => items.map((item) => '- ' + item).join('\n');
-const unique = (items: string[]) => [...new Set(items.filter(Boolean))];
 const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
 
 function link(value?: string) {
@@ -157,8 +155,7 @@ function browserSummary(r: Run) {
   const groups = new Map<string, string[]>();
   for (const scenario of evidence.scenarios) {
     if (!scenario.observed) continue;
-    const observation = scenario.observed.startsWith('Deferred: ')
-      ? 'Prerequisites are listed under Known issues.' : line(scenario.observed, 240);
+    const observation = line(scenario.observed, 240);
     const key = scenario.status + ' · ' + observation;
     groups.set(key, [...groups.get(key) ?? [], line(scenario.id, 70)]);
   }
@@ -174,7 +171,7 @@ function sections(r: Run, earlyDraft: boolean) {
   const entries = new Map<string, string>();
   const template = r.p?.prFormat === 'template';
   const headings: Record<string, string> = {
-    summary: 'Description', reason: 'Reason/Reference', testing: 'Testing', manual: 'Manual QA checklist', issues: 'Known issues',
+    summary: 'Description', reason: 'Reason/Reference', testing: 'Testing', manual: 'Manual QA checklist',
   };
   const put = (key: string, content: string) => {
     const title = headings[key];
@@ -232,31 +229,6 @@ function sections(r: Run, earlyDraft: boolean) {
   const manual = checklist(r);
   if (manual) put('manual', manual);
 
-  const outstanding = outstandingVerification(r);
-  const issues = unique([
-    ...(r.verificationDeferral && r.verificationDeferral.head === r.head
-      ? ['Deferred to manual QA, unverified on this revision — ' + r.verificationDeferral.criteria.map(id => line(id)).join(', ')] : []),
-    ...(r.browserWaived ? ['Browser QA was skipped at the developer\'s request; verify the browser behavior manually.'] : []),
-    ...(acceptanceBlocker(r) ? ['Merge blocker — acceptance verification is incomplete.'] : []),
-    ...(browserQA(r) && !browserQAPassed(r) ? ['Merge blocker — required browser evidence is incomplete.'] : []),
-    ...(r.p?.github.workflow && ci?.conclusion !== 'success' ? ['Merge blocker — required GitHub Actions workflow has not passed on this revision.'] : []),
-    ...(checks.some(({ status }) => status === 'blocked') ? ['Merge blocker — a configured verification command could not start.'] : []),
-    ...outstanding.map((entry) => {
-      const mode = verificationMode(r, entry);
-      return (mode === 'runner' ? 'Runner setup' : mode === 'provider' ? 'Provider setup' : 'Deferred verification') + ' — ' + line(entry.description);
-    }),
-    ...(r.dependencies ?? []).filter(({ scope }) => scope !== 'verification')
-      .map(({ description }) => 'Dependency — ' + line(description)),
-    ...(r.summary?.limitations ?? []).filter((item) =>
-      !/\b(?:browser scenarios?|browser runner|verification runner|tests? passed|checks? passed|syntax checks?|sandbox evidence|browser qa|tests? (?:were |was )?not run|no shell)\b/i.test(item))
-      .map((item) => 'Implementation limitation — ' + line(item)),
-    ...(r.findings
-      ? [...r.findings.filter(({ status }) => status === 'open'), ...r.findings.filter(({ status, kind }) => status === 'deferred' && kind !== 'dependency')]
-        .map(({ status, file, explanation }) => (status === 'open' ? 'Unresolved review blocker — ' : 'Deferred review finding — ') + line(file + ' · ' + explanation))
-      : (r.review?.findings ?? []).filter(({ kind }) => kind !== 'dependency')
-        .map(({ file, explanation }) => 'Review finding — ' + line(file + ' · ' + explanation))),
-  ]);
-  if (issues.length) put('issues', list(issues.slice(0, 10)));
   put('attribution', attribution(r));
   return entries;
 }

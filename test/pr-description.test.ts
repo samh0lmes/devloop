@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -100,7 +101,7 @@ test('blocked and partial QA show observations and the merge gate without adding
   assert.match(markdown, /1 passed · 1 failed/);
   assert.match(markdown, /mobile — failed · The filter menu was clipped/);
   assert.doesNotMatch(markdown, /\[ \] Filter activity on a narrow screen/);
-  assert.match(markdown, /Merge blocker/);
+  assert.doesNotMatch(markdown, /Known issues|Merge blocker|devloop-section:issues/);
   r.browserEvidence = assessBrowserEvidence(head, scenarios, scenarios.map(({ id }) =>
     report(id, 'blocked', 'Disposable database unavailable'),
   ).join('\n'));
@@ -262,7 +263,7 @@ test('skipping browser QA finishes without a browser blocker and says so in the 
   const r = fixture();
   r.review!.acceptanceCriteria = [{ id: 'filters', outcome: 'Filters work on mobile.', gap: null,
     verification: [{ kind: 'browser', name: 'mobile', assertion: 'Only matching events appear.' }] }];
-  assert.match(body(r), /Merge blocker/);
+  assert.match(body(r), /\*\*filters\*\* · unverified/);
   r.browserWaived = { at: new Date().toISOString(), head };
   r.browserNeeded = false;
   const markdown = body(r);
@@ -271,4 +272,13 @@ test('skipping browser QA finishes without a browser blocker and says so in the 
   assert.match(markdown, /\[ \] Verify filters manually/);
   assert.doesNotMatch(markdown, /Merge blocker/);
   assert.equal(orchestration(r).progress.steps.some(({ label }) => /Browser QA/.test(label)), false);
+});
+
+test('refresh removes only unchanged generated issues and preserves human notes', () => {
+  const r = fixture();
+  const issues = '### Known issues\n\n- Merge blocker';
+  const checksum = createHash('sha256').update(issues).digest('hex').slice(0, 16);
+  const previous = body(r) + '\n\n<!-- devloop-section:issues:' + checksum + ' -->\n' + issues + '\n<!-- /devloop-section:issues -->';
+  assert.equal(updatePRBody(r, previous), body(r));
+  assert.match(updatePRBody(r, previous.replace('Merge blocker', 'Human note')), /Human note/);
 });

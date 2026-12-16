@@ -82,7 +82,7 @@ test('optional findings never trigger remediation, however often they are report
   assert.equal(f.calls.filter((c) => c === 'impl:review').length, 1);
   const deferred = f.r.findings!.find(({ file }) => file === 'c.ts')!;
   assert.deepEqual([deferred.status, deferred.kind, deferred.seen], ['deferred', 'optional', 2]);
-  assert.match(body(f.r), /Deferred review finding — c\.ts/);
+  assert.doesNotMatch(body(f.r), /Deferred review finding — c\.ts/);
 });
 
 test('an optional finding becomes a blocker only on stated new evidence', async (t) => {
@@ -126,7 +126,7 @@ test('an unresolved blocker at the review limit pauses with the blocker preserve
   // The last review's blocker is not remediated because no review round remains to verify it.
   assert.equal(f.calls.filter((c) => c === 'impl:review').length, 2);
   assert.deepEqual(f.r.findings!.filter(({ status }) => status === 'open').map(({ file }) => file), ['f3.ts']);
-  assert.match(body(f.r), /Unresolved review blocker — f3\.ts/);
+  assert.doesNotMatch(body(f.r), /Unresolved review blocker — f3\.ts/);
   assert.ok(!f.calls.includes('publish'));
 });
 

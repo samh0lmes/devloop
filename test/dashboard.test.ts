@@ -576,7 +576,9 @@ test('manual QA card opens workspace details and submits scoped feedback', {
     });
     await page.goto(f.url);
     await page.getByText('Awaiting manual QA', { exact: true }).waitFor();
-    await page.locator('#attention').getByText('Museum exhibit inventory', { exact: true }).click();
+    assert.equal(await page.locator('#count-pr').textContent(), '2');
+    assert.equal(await page.locator('#attention, #active, #history').getByText('Museum exhibit inventory').count(), 0);
+    await page.locator('#prs article').filter({ hasText: r.key }).getByText('Museum exhibit inventory', { exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('heading', { name: 'Workspace' }).waitFor();
     await dialog.getByText(path, { exact: false }).waitFor();
