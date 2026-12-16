@@ -335,7 +335,7 @@ Screenshots are temporary aids for visual verification. A browser flow may
 capture up to five PNG, JPEG, or WebP images in `DEVLOOP_ARTIFACTS_DIR` and emit
 one line per image, using synthetic accounts and fixtures with sensitive content
 masked. A scenario passes on its recorded observation, not on a stored image.
-External agent screenshots are temporary and discarded on exit. Scripted screenshots survive a successful check only with a configured publisher. The script supplies a sanitization declaration. Devloop checks image format, location and digest, and cannot determine whether the pixels contain private data. Inspect every retained image before approving publication. A ticket requiring published evidence remains a manual checklist item until fulfilled.
+External agent screenshots are temporary and discarded on exit. Scripted screenshots survive a successful check only with a configured publisher. The script supplies a sanitization declaration. Devloop checks image format, location and digest, and cannot determine whether the pixels contain private data. Inspect every retained image before approving publication. Devloop never requires a screenshot to complete a run. If a ticket requests one, you can attach it separately.
 
 ```text
 DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desktop","file":"activity.png","sanitized":true}

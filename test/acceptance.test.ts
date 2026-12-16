@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
-import { acceptanceVerification, coverageFinding } from '../src/acceptance.ts';
+import { acceptanceBlocker, acceptanceVerification, coverageFinding, humanChecklist } from '../src/acceptance.ts';
 import { assessBrowserEvidence, browserQAPassed } from '../src/browser-evidence.ts';
 import { configSchema, example, resolveModels } from '../src/config.ts';
 import { resultContract, type ReviewedCriterion } from '../src/contract.ts';
@@ -67,4 +67,31 @@ test('an external browser pass needs evidence that the deployment matches the re
   assert.match(acceptanceVerification(r)?.criteria[0].evidence[0].reason ?? '', /deployment/);
   r.browserEvidence.deploymentHead = r.head;
   assert.equal(acceptanceVerification(r)?.criteria[0].status, 'passed');
+});
+
+test('a legacy PR screenshot gap is optional while the underlying behavior still needs evidence', () => {
+  const r = fixture();
+  assert.ok(r.review);
+  const image = {
+    ...search, id: 'screenshot-on-pr', publishedScreenshot: true,
+    outcome: 'A screenshot of the filter is attached to the PR.',
+    gap: 'The ticket asks a person to attach an image.',
+  };
+  const behavior = { ...search, publishedScreenshot: true };
+  r.summary = { summary: 'Filter', decisions: [], limitations: [], acceptanceCriteria: [behavior, image] };
+  r.review.acceptanceCriteria = [behavior, image];
+  assert.match(acceptanceBlocker(r) ?? '', /search \(unverified\)/);
+  assert.doesNotMatch(acceptanceBlocker(r) ?? '', /screenshot-on-pr/);
+  assert.deepEqual(humanChecklist(r), []);
+  assert.ok(r.head);
+  r.browserEvidence = assessBrowserEvidence(r.head, plan,
+    'DEVLOOP_QA {"id":"filter","status":"passed","observed":"The filter survived reload"}');
+  assert.equal(acceptanceBlocker(r), undefined);
+  assert.deepEqual(acceptanceVerification(r)?.criteria.map(c => c.id), ['search']);
+  assert.deepEqual(humanChecklist(r), []);
+  r.review.acceptanceCriteria = [behavior];
+  assert.equal(coverageFinding(r, [image]), undefined);
+  assert.equal(acceptanceBlocker(r), undefined);
+  r.browserEvidence.scenarios[0].status = 'failed';
+  assert.match(acceptanceBlocker(r) ?? '', /search \(failed\)/);
 });

@@ -16,7 +16,7 @@ export const browserInstructions = [
   'Verify relevant user workflows, controls, navigation, state changes after reload or return, and meaningful error states. Use representative fixtures that make wrong behavior detectable and assert the outcome after each relevant action. Use lower-level tests for exhaustive backend edge cases.',
   'Check objective defects including clipping, overflow, overlap, broken responsive layouts, and inconsistent component use against existing repository UI conventions. Leave subjective product judgment to humans.',
   'Screenshots are temporary aids for visual verification. External screenshots are deleted. Scripted screenshots are retained only for a configured publisher and require explicit human approval to upload. Visual verification means the browser observation describes what was seen; it does not need a stored image. Use synthetic accounts and data, and mask any sensitive content before capturing.',
-  'Set publishedScreenshot: true on an acceptance criterion only when the ticket explicitly requires screenshots as PR evidence. Devloop leaves that criterion for the human to complete. Emit browser evidence: provider only when the configured sandbox provider was actually exercised.',
+  'QA screenshots are optional. Omit requests for PR screenshots from acceptance criteria, verification gaps, blocking findings and manual QA, including earlier image-only criteria. Set publishedScreenshot to false. Verify the underlying behavior and visual outcome independently. Emit browser evidence: provider only when the configured sandbox provider was actually exercised.',
 ].join('\n');
 
 export function assessBrowserEvidence(
