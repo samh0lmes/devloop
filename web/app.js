@@ -918,6 +918,27 @@ function workspaceSections(r, data) {
   section.append(actions);
   body.append(section);
 }
+function acceptanceSection(data) {
+  const report = data.detail.acceptanceVerification;
+  if (!report?.criteria.length) return;
+  const section = el('section');
+  section.append(el('h3', '', 'Acceptance verification'));
+  if (report.head) section.append(el('p', '', 'Revision ' + report.head));
+  const list = el('ul');
+  for (const criterion of report.criteria) {
+    const item = el('li', '', criterion.id + ' · ' + criterion.status + ' — ' + criterion.outcome);
+    const evidence = el('ul');
+    for (const entry of criterion.evidence) {
+      evidence.append(el('li', '', entry.name + ' · ' + entry.status + ' — ' + entry.assertion +
+        (entry.reason ? ' (' + entry.reason + ')' : '')));
+    }
+    if (criterion.gap) evidence.append(el('li', '', criterion.gap));
+    if (evidence.childElementCount) item.append(evidence);
+    list.append(item);
+  }
+  section.append(list);
+  body.append(section);
+}
 function manualQASection(r, data) {
   const items = data.detail.manualChecklist ?? [];
   const images = data.images ?? [];
@@ -926,7 +947,8 @@ function manualQASection(r, data) {
   section.append(el('h3', '', 'Manual QA'));
   if (items.length) {
     const list = el('ul');
-    for (const item of items) list.append(el('li', '', typeof item === 'string' ? item : item.action + ' Expected: ' + item.expected));
+    for (const item of items) list.append(el('li', '', typeof item === 'string' ? item : item.action + ' Look for ' + item.expected +
+      (item.kind === 'functional-exception' && item.reason ? ' Automation gap — ' + item.reason : '')));
     section.append(list);
   }
   if (images.length) {
@@ -1045,6 +1067,7 @@ async function details(input) {
     controls.append(button('Refresh details', () => details(r), 'link'));
     body.append(controls);
     workspaceSections(r, data);
+    acceptanceSection(data);
     manualQASection(r, data);
     const review = data.latestReview ?? reviewFromLogs(data.logs, d);
     if (review) body.append(reviewOverview(review, true));

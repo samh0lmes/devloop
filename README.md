@@ -285,6 +285,14 @@ arrive. Devloop dispatches its configured workflow after review and local
 verification pass. It marks the draft ready only after the required checks
 pass for the current commit. A cancelled or paused run can leave a draft open.
 
+Implementation derives functional acceptance criteria before edits and adds
+coverage at the lowest reliable testing layer. Independent review maps each
+criterion to the assertion in a configured check or browser scenario. The PR
+and `verification.json` report passed, failed, and unverified criteria for the
+tested revision. Material verification gaps block handoff. An external browser
+environment needs a head-specific deployment check (`browser.external.ready.checkRun`)
+or a commit-specific URL containing `{head}` to verify a criterion.
+
 Devloop updates its generated PR sections when it verifies a new revision.
 The manual checklist is editable in GitHub. Keep its HTML markers when
 editing an item so Devloop can carry the edit and checkbox state forward.
@@ -304,7 +312,10 @@ provider verification.
 Capture screenshots inside the reviewed browser flow using synthetic accounts
 and fixtures. Mask sensitive content before saving. Save up to five PNG, JPEG,
 or WebP files in `DEVLOOP_ARTIFACTS_DIR` and emit one line per image. Use the
-reviewed scenario ID and a label that describes the visible state.
+reviewed scenario ID and a label that describes the visible state. A scenario
+marked `screenshot: true` needs an accepted image before browser QA can pass.
+Use representative fixture data, assert visible behavior after real user
+actions, and check for objective layout defects against existing UI conventions.
 
 ```text
 DEVLOOP_SCREENSHOT {"scenario":"activity-desktop","label":"Activity page on desktop","file":"activity.png","sanitized":true}
@@ -347,7 +358,10 @@ Set `manualQA: true` in the private project profile to require manual approval
 after automated checks. A configured `development` environment also enables
 manual QA by default. After verification, the draft waits at **Awaiting
 manual QA**. Inspect the running app, recorded evidence, screenshots, and the
-manual checklist. **Send feedback & resume** reuses the run's branch, draft,
+manual checklist. The checklist focuses on visual quality, copy, interaction
+quality, and product judgment. An explicitly documented functional exception
+includes the reason it cannot reasonably be automated and remains visible as a
+verification gap. **Send feedback & resume** reuses the run's branch, draft,
 and implementation session when available. It stops the preview before
 giving the agent the worktree, then repeats verification on the next commit.
 Start the preview again when you want to review that revision. **Approve

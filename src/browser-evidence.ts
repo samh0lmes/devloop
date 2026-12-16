@@ -13,7 +13,9 @@ export const browserInstructions = [
   'The implementer proposes the complete plan and writes assertions. The independent reviewer checks the plan against the ticket, current decisions, and the actual assertions, then returns the complete required plan. Preserve IDs across revisions and include required scenarios whose evidence is missing or blocked. Omit a previously required scenario only when an explicit human decision removes it from scope.',
   'The flow receives the reviewed plan as JSON in DEVLOOP_QA_SCENARIOS. Emit one stdout line per scenario: DEVLOOP_QA followed by a space and JSON with id, status (passed, failed, or blocked), and observed (the actual result or the missing prerequisite).',
   'Emit passed only after observing the expected result in a browser. Use synthetic data and keep observations brief and free of secrets. A blocked result leaves QA unverified. A failed assertion enters the fix loop, even when the flow exits zero.',
-  'For browser changes, save up to five representative PNG, JPEG, or WebP screenshots in DEVLOOP_ARTIFACTS_DIR. Use synthetic accounts and data, and mask any sensitive content before capturing.',
+  'Verify relevant user workflows, controls, navigation, state changes after reload or return, and meaningful error states. Use representative fixtures that make wrong behavior detectable and assert the outcome after each relevant action. Use lower-level tests for exhaustive backend edge cases.',
+  'Check objective defects including clipping, overflow, overlap, broken responsive layouts, and inconsistent component use against existing repository UI conventions. Leave subjective product judgment to humans.',
+  'Mark representative UI states with screenshot: true in the plan (up to five). For browser changes, save up to five representative PNG, JPEG, or WebP screenshots in DEVLOOP_ARTIFACTS_DIR. Use synthetic accounts and data, and mask any sensitive content before capturing.',
   'For each captured image emit DEVLOOP_SCREENSHOT followed by a space and JSON with scenario (reviewed ID), label (screen and state), file (basename), and sanitized: true. Emit browser evidence: provider only when the configured sandbox provider was actually exercised.',
 ].join('\n');
 
@@ -109,8 +111,9 @@ export function browserQA(r: Run) {
   if (!r.head || !(r.browserNeeded || plan.length)) return;
   const deferred = deferredBrowserScenarios(r);
   if (r.browserEvidence?.head === r.head && r.browserEvidence.scenarios.length === plan.length &&
-      r.browserEvidence.scenarios.every(({ id, steps, expected }, index) =>
-        id === plan[index].id && steps === plan[index].steps && expected === plan[index].expected)) {
+      r.browserEvidence.scenarios.every(({ id, steps, expected, screenshot }, index) =>
+        id === plan[index].id && steps === plan[index].steps && expected === plan[index].expected &&
+        !!screenshot === !!plan[index].screenshot)) {
     return {
       ...r.browserEvidence,
       scenarios: r.browserEvidence.scenarios.map((scenario) => {
@@ -122,11 +125,18 @@ export function browserQA(r: Run) {
   return assessBrowserEvidence(r.head, plan, '', undefined, deferred);
 }
 
+export function missingBrowserScreenshots(r: Run) {
+  const images = r.head && r.qaArtifacts?.head === r.head ? r.qaArtifacts.images : [];
+  return (browserQA(r)?.scenarios ?? []).filter(({ id, status, screenshot }) =>
+    status === 'passed' && screenshot && !images.some((image) => image.scenario === id),
+  );
+}
+
 export function browserQAPassed(r: Run) {
   const evidence = browserQA(r);
   const plan = r.review?.browserScenarios ?? [];
   if (!evidence || evidence.issues.length || !plan.length ||
-      evidence.scenarios.length !== plan.length) return false;
+      evidence.scenarios.length !== plan.length || missingBrowserScreenshots(r).length) return false;
   if (r.qaAgent && (r.qaAssessment?.head !== r.head || r.qaAssessment?.findings.length))
     return false;
   return evidence.scenarios.every(

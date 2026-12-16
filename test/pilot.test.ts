@@ -84,6 +84,10 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   const browserScenarios = [{
     id: 'value', steps: 'Read the rendered value', expected: 'The value is at least ' + minimum,
   }];
+  const criterion = { id: 'rendered-value', outcome: 'The browser shows a value of at least ' + minimum };
+  const reviewedCriterion = { ...criterion, gap: null, verification: [
+    { kind: 'browser', name: 'value', assertion: 'The rendered value is at least ' + minimum },
+  ] };
   p.browser = {
     labels: [],
     paths: [],
@@ -99,7 +103,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   if (browserCase === 'external') p.browser = {
     labels: [], paths: [], start: [], flows: [],
     external: {
-      url: site!.origin, ready: { checkRun: '', path: '/up', timeoutSeconds: 60 }, prepare: [],
+      url: site!.origin, ready: { checkRun: 'Preview deploy', path: '/up', timeoutSeconds: 60 }, prepare: [],
       login: { email: 'LEAK_EMAIL', password: 'LEAK_PASSWORD', form, defaults: { email: 'qa@example.test', password: SENTINEL } },
     },
   };
@@ -134,6 +138,10 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
      console.log(JSON.stringify({url:'https://example.invalid/pr/10',title:'DEMO-10 Different issue',branch:'contributor/demo-10'}));
      if(pr)console.log(JSON.stringify({url:pr.url,title:${browserCase === 'pass' ? "'Change value'" : "'[DEMO-1] Change value'"},
        branch:${browserCase === 'pass' ? 'pr.branch' : "'contributor/change-value'"}}));
+   }
+   else if(args.some(x=>x.endsWith('/check-runs'))){
+     if(!args.some(x=>x.includes('/commits/'+sha(pr.branch)+'/check-runs')))throw Error('Wrong preview revision');
+     console.log(JSON.stringify([{name:'Preview deploy',status:'completed',conclusion:'success'}]));
    }
    else if(args.some(x=>x.endsWith('/dispatches'))){
      if(!pr.isDraft)throw Error('Early handoff');const head=sha(pr.branch);
@@ -229,7 +237,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
    if(!isReview){
      const val=fs.readFileSync(cwd+'/value','utf8');if(!prior && val!=='0')throw Error('Started from existing work instead of main');
      fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
-     result={summary:'Updated value',decisions:[],limitations:[],humanInput:null,dependencies:[],fileOps:[],browserScenarios:${JSON.stringify(browserScenarios)}};
+     result={summary:'Updated value',acceptanceCriteria:${JSON.stringify([criterion])},decisions:[],limitations:[],humanInput:null,dependencies:[],fileOps:[],browserScenarios:${JSON.stringify(browserScenarios)}};
    }else{
      const pr=JSON.parse(fs.readFileSync(root+'/pr','utf8'));
      const published=cp.execFileSync('git',['--git-dir='+remote,'rev-parse','refs/heads/'+pr.branch],{encoding:'utf8'}).trim();
@@ -238,7 +246,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
        throw Error('Review started without a matching unverified draft');
      const fail=fs.readFileSync(cwd+'/value','utf8')==='2';
      const question={kind:'product_decision',question:'Which threshold?',context:'There are two values',example:'Should a value of 2 pass?',recommendation:'Use 3, the minimum in the ticket.',reason:'The threshold determines correctness'};
-     result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
+     result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],manualQA:[],acceptanceCriteria:${JSON.stringify([reviewedCriterion])},browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
        findings:fail&&prior?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[],
        // A verification review gives every outstanding blocker an explicit disposition.
        resolved:fail?[]:[...prompt.matchAll(/"id":"(F\\d+)","status":"open"/g)].map(m=>({id:m[1],status:'resolved',evidence:'The fix diff corrects it'}))};
@@ -299,7 +307,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   await execute(r, actions(r, db, sig), db, sig);
   if (browserCase === 'missing') {
     assert.equal(r.status, 'blocked', r.reason);
-    assert.match(r.reason, /Browser QA is unverified/);
+    assert.match(r.reason, /rendered-value \(unverified\)/);
     assert.equal(r.browserEvidence?.scenarios[0].status, 'unverified');
     assert.equal(JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).isDraft, true);
     return;

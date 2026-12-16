@@ -727,6 +727,7 @@ async function main() {
           delete r.qaAssessment;
           delete r.qaArtifacts;
           delete r.precheck;
+          delete r.checksHead;
           delete r.verified;
           r.checksAfterSetup = true;
           r.stage = 'setup';

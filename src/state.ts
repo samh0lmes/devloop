@@ -49,6 +49,7 @@ export type QAArtifacts = {
 };
 export type BrowserEvidence = {
   head: string;
+  deploymentHead?: string;
   scenarios: (BrowserScenario & {
     status: BrowserObservation['status'] | 'unverified';
     observed?: string;
@@ -169,6 +170,7 @@ export interface Run {
   approval?: string;
   reviewedHead?: string;
   verified?: string;
+  checksHead?: string;
   review?: Review;
   checks?: Check[];
   feedback?: string;

@@ -103,6 +103,51 @@ function fixture(t: any, key = 'DEMO-1') {
     run: () => execute(r, a, db, new AbortController().signal),
   };
 }
+const refundCriterion = { id: 'refund', outcome: 'A completed refund reduces the settled balance.' };
+const refundCheck = { kind: 'check' as const, name: 'Unit tests', assertion: 'The settled balance decreases by the refund amount.' };
+
+test('review treats an unmapped acceptance criterion as an actionable test finding', async (t) => {
+  const { r, a, run, calls } = fixture(t);
+  r.summary = { summary: 'Changed the refund flow', decisions: [], limitations: [], acceptanceCriteria: [refundCriterion] };
+  r.limits = { ...r.limits, reviews: 1 };
+  a.review = async () => ({ ...ok, findings: [], acceptanceCriteria: [] });
+  await run();
+  assert.equal(r.status, 'paused');
+  assert.equal(r.approval, undefined);
+  assert.equal(r.findings?.[0].category, 'test');
+  assert.equal(r.findings?.[0].status, 'open');
+  assert.match(r.findings?.[0].remediation ?? '', /Missing reviewed criterion refund/);
+  assert.ok(!calls.includes('checks') && !calls.includes('publish'));
+});
+
+test('a passing unrelated command cannot clear a material verification gap', async (t) => {
+  const { r, a, run, calls } = fixture(t);
+  a.review = async () => ({ ...ok, findings: [], acceptanceCriteria: [
+    { ...refundCriterion, verification: [], gap: 'The repository has no disposable provider sandbox for completed refunds.' },
+  ] });
+  await run();
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.stage, 'checks');
+  assert.equal(r.verified, undefined);
+  assert.match(r.reason ?? '', /refund \(unverified\).*disposable provider sandbox/);
+  assert.ok(!calls.includes('publish') && !calls.includes('handoff'));
+});
+
+test('verified acceptance still waits for the existing manual approval gate', async (t) => {
+  const { r, a, run, calls } = fixture(t);
+  r.p = { ...r.p, manualQA: true };
+  a.review = async () => ({ ...ok, findings: [], acceptanceCriteria: [
+    { ...refundCriterion, verification: [refundCheck], gap: null },
+  ] });
+  a.checks = async () => [{ name: 'Unit tests', exit: 0, output: 'Passed' }];
+  await run();
+  assert.equal(r.checksHead, r.head);
+  assert.equal(r.verified, r.head);
+  assert.equal(r.status, 'awaiting_manual_qa');
+  assert.equal(r.manualApproval, undefined);
+  assert.ok(calls.includes('handoff'));
+});
+
 test('a browser failure at the review limit refreshes the published draft with completed review evidence', async (t) => {
   const { r, a, run, calls } = fixture(t);
   r.limits = { ...r.limits, reviews: 1 };

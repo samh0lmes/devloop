@@ -79,7 +79,7 @@ test('refreshing the progress of a paused PR preserves the author and verificati
   assert.equal(updatePRProgress(r, updated), updated);
   const legacy = previous.replace(/<!-- devloop-section:progress:[\da-f]+ -->[\s\S]*?<!-- \/devloop-section:progress -->\n\n/, '');
   assert.equal(updatePRProgress(r, legacy), updated);
-  const edited = updated.replace('Report the tested commit', 'For this ticket, report the tested commit');
+  const edited = updated.replace('Resolve incomplete functional criteria', 'For this ticket, resolve incomplete functional criteria');
   assert.equal(updatePRProgress(r, edited), edited);
 });
 
@@ -103,7 +103,7 @@ test('handoff gives another agent the PR context and outstanding work for the cu
   assert.equal(updatePRProgress(r, legacy), updated);
 });
 
-test('blocked and partial QA show observations, concrete manual checks and the merge gate', () => {
+test('blocked and partial QA show observations and the merge gate without adding functional tasks', () => {
   const r = fixture();
   r.browserEvidence = assessBrowserEvidence(head, scenarios, [
     report('desktop', 'passed', 'Three recent activity rows appeared'),
@@ -113,7 +113,7 @@ test('blocked and partial QA show observations, concrete manual checks and the m
   let markdown = body(r);
   assert.match(markdown, /1 passed · 1 failed · 0 blocked/);
   assert.match(markdown, /mobile — failed · The filter menu was clipped/);
-  assert.match(markdown, /\[ \] Filter activity on a narrow screen Expected: Only matching events appear/);
+  assert.doesNotMatch(markdown, /\[ \] Filter activity on a narrow screen/);
   assert.match(markdown, /Merge blocker/);
   r.browserEvidence = assessBrowserEvidence(head, scenarios, scenarios.map(({ id }) =>
     report(id, 'blocked', 'Disposable database unavailable'),
@@ -222,13 +222,36 @@ test('template format uses the repository PR headings and survives updates', () 
   assert.match(updatePRBody(r, '<!-- devloop-run:' + r.id + ' -->\nOld body'), /### Description/);
 });
 
-test('a project without a browser section never blocks on browser QA and lists scenarios for a human', async () => {
+test('a project without a browser section reports a missing browser flow without moving scenarios to humans', async () => {
   const r = fixture();
   delete (r.p as { browser?: unknown }).browser;
   const { browserQA, browserQAPassed } = await import('../src/browser-evidence.ts');
   assert.equal(browserQA(r), undefined);
   assert.equal(!!browserQAPassed(r), false);
   const markdown = body(r);
-  assert.match(markdown, /Browser QA is not configured for this project/);
-  assert.match(markdown, /\[ \] Open the activity page Expected: Recent activity is listed/);
+  assert.match(markdown, /Browser QA is unverified.*needs a configured browser flow/);
+  assert.doesNotMatch(markdown, /\[ \] Open the activity page/);
+});
+
+test('PR traces automated outcomes to the revision and keeps the product checklist focused', () => {
+  const r = fixture(false);
+  r.checksHead = r.head;
+  r.review!.acceptanceCriteria = [
+    { id: 'totals', outcome: 'Totals exclude archived items.', gap: null, verification: [
+      { kind: 'check', name: 'Unit tests', assertion: 'An archived item does not change the total.' },
+    ] },
+    { id: 'receipt', outcome: 'The provider receipt matches the displayed label.', gap: 'The provider exposes receipts only on physical terminals.', verification: [] },
+  ];
+  r.review!.manualQA = [
+    { id: 'copy', kind: 'product', action: 'Review the activity labels.', expected: 'The terms read naturally.' },
+    { id: 'receipt', kind: 'functional-exception', criterionId: 'receipt', action: 'Compare the terminal receipt.', expected: 'The two labels match.', reason: 'The provider exposes receipts only on physical terminals.' },
+    { id: 'totals', kind: 'functional-exception', criterionId: 'totals', action: 'Recheck the totals.', expected: 'Archived items are excluded.', reason: 'Redundant check.' },
+  ];
+  const markdown = body(r);
+  assert.match(markdown, new RegExp('Acceptance verification[\\s\\S]*' + head + '[\\s\\S]*totals · passed'));
+  assert.match(markdown, /Unit tests · passed — An archived item does not change the total/);
+  assert.match(markdown, /receipt · unverified/);
+  assert.match(markdown, /\[ \] Review the activity labels/);
+  assert.match(markdown, /\[ \] Compare the terminal receipt.*Automation gap/);
+  assert.doesNotMatch(markdown, /Recheck the totals/);
 });

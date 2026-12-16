@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { browserQA, browserQAPassed, outstandingVerification } from './browser-evidence.ts';
 import { verificationMode } from './decisions.ts';
+import { acceptanceBlocker, acceptanceVerification, humanChecklist } from './acceptance.ts';
 import { redact } from './redact.ts';
 import type { Run } from './state.ts';
 
@@ -11,11 +12,6 @@ function line(value: string, max = 260) {
 }
 const list = (items: string[]) => items.map((item) => '- ' + item).join('\n');
 const unique = (items: string[]) => [...new Set(items.filter(Boolean))];
-function shortAction(value: string) {
-  const sentences = value.match(/^.+?[.!?](?=\s|$)/u);
-  return line(sentences?.[0] ?? value, 240);
-}
-
 const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
 
 function link(value?: string) {
@@ -27,27 +23,27 @@ function link(value?: string) {
 }
 
 function checklist(r: Run) {
-  const evidence = browserQA(r);
-  const items = new Map<string, string>();
-  const scenarios = new Map(evidence?.scenarios.map((scenario) => [scenario.id, scenario]));
-  for (const scenario of scenarios.values()) {
-    if (scenario.status !== 'passed')
-      items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
-  }
-  if (!evidence && r.p && !r.p.browser)
-    for (const scenario of r.review?.browserScenarios ?? [])
-      items.set(scenario.id, shortAction(scenario.steps) + ' Expected: ' + shortAction(scenario.expected));
-  for (const item of r.review?.manualQA ?? [])
-    items.set(item.id, line(item.action, 340) + ' Expected: ' + line(item.expected, 220));
-  if (!items.size) {
-    for (const item of r.review?.humanQA ?? []) {
-      if (!/^exercise (?:the )?acceptance criteria/i.test(item))
-        items.set(item, line(item, 350));
-    }
-  }
-  return [...items].slice(0, 8).map(([id, description]) =>
-    '- [ ] ' + description + ' <!-- devloop-check:' + hash(id) + ':' + hash(description) + ' -->',
-  ).join('\n');
+  return humanChecklist(r).slice(0, 8).map((item) => {
+    const id = typeof item === 'string' ? item : item.id;
+    const description = typeof item === 'string' ? line(item, 350) :
+      line(item.action, 340) + ' Look for ' + line(item.expected, 220) +
+      (item.kind === 'functional-exception' && item.reason ? ' Automation gap — ' + line(item.reason) : '');
+    return '- [ ] ' + description + ' <!-- devloop-check:' + hash(id) + ':' + hash(description) + ' -->';
+  }).join('\n');
+}
+
+function acceptanceSection(r: Run) {
+  const report = acceptanceVerification(r);
+  if (!report?.criteria.length) return;
+  return [
+    report.head ? 'Revision `' + line(report.head) + '`.' : 'Revision pending.',
+    list(report.criteria.map(({ id, outcome, status, gap, evidence }) =>
+      '**' + line(id) + ' · ' + status + '** — ' + line(outcome) + [
+        ...evidence.map((entry) => '\n  - ' + line(entry.name) + ' · ' + entry.status + ' — ' +
+          line(entry.assertion) + (entry.reason ? ' (' + line(entry.reason) + ')' : '')),
+        ...(gap ? ['\n  - Verification gap — ' + line(gap)] : []),
+      ].join(''))),
+  ].join('\n\n');
 }
 
 function commandLabel(argv: string[]) {
@@ -70,6 +66,7 @@ function nextStep(r: Run) {
   if (r.status === 'paused' || r.status === 'blocked') return 'Review the pause details in DevLoop before continuing.';
   if (!reviewed) return 'Complete independent code review on this revision.';
   if (browserRequired && !browserPassed) return 'Complete browser QA on this revision.';
+  if (acceptanceBlocker(r)) return 'Resolve the functional verification gaps listed under Acceptance verification.';
   if (r.verified !== r.head) return 'Complete the configured verification checks.';
   if (r.p?.github.workflow && ci?.conclusion !== 'success') return 'Wait for GitHub Actions to pass on this revision.';
   if (r.status === 'awaiting_manual_qa' || (r.stage === 'handoff' && (r.p?.manualQA ?? !!r.p?.development) && r.manualApproval !== r.head))
@@ -109,6 +106,8 @@ function handoff(r: Run) {
       ' scenarios passed' + (browserPending ? '. Browser verification is incomplete.' : '.')] : browserPending ? ['Browser QA is pending.'] : []),
     ...(ci?.conclusion ? [(ciURL ? '[GitHub Actions](' + ciURL + ')' : 'GitHub Actions') + ' reported ' + line(ci.conclusion) + '.'] : []),
   ];
+  const gap = acceptanceBlocker(r);
+  if (gap) notes.push(line(gap, 650));
   const prompt = [
     'Continue ' + line(r.key) + ' on the existing pull request' + (prURL ? ' at ' + prURL : '') + '.',
     headIsCommit ? 'DevLoop recorded its results at ' + head + '. Confirm the PR head before relying on them.' :
@@ -116,7 +115,7 @@ function handoff(r: Run) {
     'Read the linked ticket, PR diff, repository instructions, and verification notes.',
     nextStep(r),
     ...(browserPending ? ['Run the pending browser scenarios locally with isolated test data and record the results.'] : []),
-    'Report the tested commit, checks and outcomes, any remaining blocker, and the next action. Leave the PR open for human review.',
+    'Resolve incomplete functional criteria using existing automated checks at the lowest reliable layer. Map outcomes to criterion IDs and report the tested commit, remaining blockers, and next action. Leave subjective product acceptance to the human reviewer and leave the PR open.',
   ];
   return [list(notes), '**Prompt to give an agent**', '```text\n' + prompt.join('\n') + '\n```'].join('\n\n');
 }
@@ -154,6 +153,8 @@ function sections(r: Run, earlyDraft: boolean) {
     return entries;
   }
 
+  const acceptance = acceptanceSection(r);
+  if (acceptance) put('acceptance', 'Acceptance verification', acceptance);
   const evidence = browserQA(r);
   const browserPassed = browserQAPassed(r);
   const qa = r.head && r.qaArtifacts?.head === r.head ? r.qaArtifacts : undefined;
@@ -199,14 +200,16 @@ function sections(r: Run, earlyDraft: boolean) {
   } else {
     put('browser', 'Browser QA results', !r.p || r.p.browser
       ? 'Browser QA did not apply to this change.'
-      : 'Browser QA is not configured for this project. Proposed scenarios are in the manual QA checklist.');
+      : r.review?.browserScenarios?.length
+        ? 'Browser QA is unverified. The project needs a configured browser flow for the reviewed scenarios.'
+        : 'Browser QA is not configured for this project.');
   }
 
   const manual = checklist(r);
   if (manual) put('manual', 'Manual QA checklist', manual);
 
   const exact = !!r.head && r.verified === r.head;
-  const checks = exact ? r.checks ?? [] : [];
+  const checks = exact || (r.head && r.checksHead === r.head) ? r.checks ?? [] : [];
   const ci = r.head && r.ci?.head === r.head ? r.ci : undefined;
   const ciLink = link(ci?.url);
   put('verification', 'Verification', [
@@ -224,6 +227,7 @@ function sections(r: Run, earlyDraft: boolean) {
 
   const outstanding = outstandingVerification(r);
   const issues = unique([
+    ...(acceptanceBlocker(r) ? ['Merge blocker — acceptance verification is incomplete.'] : []),
     ...(evidence && !browserPassed ? ['Merge blocker — required browser evidence is incomplete.'] : []),
     ...(r.p?.github.workflow && ci?.conclusion !== 'success' ? ['Merge blocker — required GitHub Actions workflow has not passed on this revision.'] : []),
     ...(checks.some(({ status }) => status === 'blocked') ? ['Merge blocker — a configured verification command could not start.'] : []),
@@ -256,6 +260,7 @@ export function updatePRProgress(r: Run, existing: string) {
   for (const [key, content] of [
     ['progress', heading + ' DevLoop progress\n\n' + progress(r)],
     ['handoff', heading + ' Handoff notes\n\n' + handoff(r)],
+    ...(acceptanceSection(r) ? [['acceptance', heading + ' Acceptance verification\n\n' + acceptanceSection(r)]] : []),
   ]) {
     const next = section(key, content);
     const end = '<!-- /devloop-section:' + key + ' -->';
