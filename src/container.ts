@@ -113,6 +113,12 @@ export async function container(
     'HOME=/tmp',
     '--env',
     'GIT_OPTIONAL_LOCKS=0',
+    '--env',
+    'GIT_CONFIG_COUNT=1',
+    '--env',
+    'GIT_CONFIG_KEY_0=safe.directory',
+    '--env',
+    'GIT_CONFIG_VALUE_0=*',
   ];
   function mount(src: string, dst: string, ro: boolean) {
     if (src.includes(',') || dst.includes(','))
