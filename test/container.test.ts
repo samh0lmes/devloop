@@ -55,6 +55,8 @@ test('verification containers isolate worktrees and never receive legacy agent c
     const args: string[] = JSON.parse(result.out);
     assert.ok(args.includes('--cap-drop=ALL'));
     assert.ok(args.includes('--security-opt=no-new-privileges'));
+    for (const setting of ['GIT_CONFIG_COUNT=1', 'GIT_CONFIG_KEY_0=safe.directory', 'GIT_CONFIG_VALUE_0=*'])
+      assert.equal(args[args.indexOf(setting) - 1], '--env');
     const mounts = args.filter((x) => x.startsWith('type=bind,'));
     assert.ok(mounts.includes('type=bind,src=' + work(r) + ',dst=' + work(r) + (role === 'review' ? ',readonly' : '')));
     assert.ok(!args.some((arg) => /auth.json|CODEX|CLAUDE|API_KEY/.test(arg)));
