@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { reserveBrowser } from './execution.ts';
 import { actions, browserRedactor } from './actions.ts';
 import { assessBrowserEvidence, browserQAPassed, deferredBrowserScenarios } from './browser-evidence.ts';
 import type { Project } from './config.ts';
@@ -69,6 +70,8 @@ export async function rerunBrowserQA(
   if (!r.head || !r.base || !r.ticket || !plan?.length)
     throw new Human('Browser QA needs a prepared run with a saved browser scenario plan.');
 
+  reserveBrowser(r);
+  db.save(r, 'browser_iteration', { iteration: r.browserIterations, head: revision ?? r.head });
   const origin = await checkRepo({ ...r, p: project }, signal);
   const source = !revision && r.pr ? 'pull-request' : 'local';
   const head = revision ?? (source === 'pull-request' ? await pullHead(r, signal) : r.head);

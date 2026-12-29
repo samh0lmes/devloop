@@ -1,3 +1,4 @@
+import { continuationPlan, recoveryOption, executionNames, executionOptions, resolveExecution } from './execution.ts';
 import { verificationQuestions } from './decisions.ts';
 import { startReviewWatch } from './review-watch.ts';
 import { trackingSummary } from './findings.ts';
@@ -42,7 +43,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
+  action: z.enum(['run', 'respond', 'resume', 'continue-to-handoff', 'extend-fixes', 'revalidate-fixes', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -56,6 +57,7 @@ const control = z.strictObject({
   reviewEffort: effort.optional(),
   models: modelOverrides.optional(),
   scriptedQA: z.boolean().optional(),
+  execution: executionOptions.optional(),
   base: z.string().regex(/^[\w][\w./-]{0,199}$/).refine((v) => !v.includes('..')).optional(),
   answer: z.string().regex(/^[a-f0-9]{64}:(yes|no)$/).optional(),
   confirmed: z.boolean().optional(),
@@ -88,6 +90,26 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   if (r.status === 'paused' && r.reviewAfterSetup) return {
     title: 'Ready for independent review',
     detail: 'Resume starts review and can run checks and update the draft PR.',
+  };
+  const continuation = continuationPlan(r);
+  if (continuation) return {
+    title: continuation.gaps.length ? 'Add the missing test coverage' : 'Continue fixing and testing',
+    detail: 'Allow up to ' + continuation.remaining + ' more fix passes on this branch. ' +
+      (continuation.attempts ? 'Allow up to ' + continuation.attempts + ' attempts per finding. ' : '') +
+      (r.execution?.browserQA && !r.browserWaived && continuation.browserIterations != null
+        ? 'Allow up to ' + continuation.browserIterations + ' browser runs in total. ' : '') +
+      'Keep the review limit. Stop when checks pass or a blocker needs your input.',
+  };
+  const recovery = recoveryOption(r);
+  if (recovery?.action === 'extend-fixes') return {
+    title: recovery.attempts ? 'Both fix limits reached' : 'Allow one more fix pass',
+    detail: 'Raise the fix limit from ' + recovery.limit + ' to ' + (recovery.limit + 1) +
+      (recovery.attempts ? ' and the per-finding attempt limit from ' + recovery.attempts + ' to ' + (recovery.attempts + 1) : '') +
+      ' and resume on this branch. The review and browser limits stay the same.',
+  };
+  if (recovery?.action === 'revalidate-fixes') return {
+    title: 'Revalidate fixes on ' + recovery.head.slice(0, 8),
+    detail: 'Rerun enabled checks and use one read-only agent turn to collect missing evidence if checks pass. No edits or additional code review.',
   };
   if (r.status === 'blocked') {
     if (['checks', 'handoff'].includes(r.stage) && r.reason.startsWith('Browser QA is unverified'))
@@ -138,6 +160,7 @@ function summary(r: Run, db: Store) {
     ticket: r.key,
     project: r.project,
     title: r.ticket?.title,
+    preset: r.execution?.preset,
     status: r.status,
     stage: r.stage,
     head: r.head,
@@ -154,6 +177,8 @@ function summary(r: Run, db: Store) {
     kind: r.failureKind,
     limits: r.limits,
     limitStop: r.limitStop,
+    recovery: recoveryOption(r),
+    continuation: continuationPlan(r),
     resumeAdvice: resumeAdvice(r, review),
     verificationQuestions: verificationQuestions(r),
     deferrable: deferrableCriteria(r, db),
@@ -167,7 +192,7 @@ function summary(r: Run, db: Store) {
     },
     tracking: r.findings && {
       counts: trackingSummary(r.findings),
-      unresolved: r.findings.filter(({ status, kind }) => status === 'open' || (status === 'deferred' && kind !== 'dependency')),
+      unresolved: r.findings.filter(({ status, kind }) => status === 'open' || status === 'unresolved' || (status === 'deferred' && kind !== 'dependency')),
     },
     turns: r.turns,
     models: r.models,
@@ -255,6 +280,10 @@ export function dashboardServer(root: string) {
         const projects = Object.entries(cfg.projects).map(([name, p]) => ({
           name,
           prefixes: p.linear.prefixes,
+          browserConfigured: !!p.browser,
+          preset: p.execution?.preset ?? 'standard',
+          presets: Object.fromEntries(executionOptions.shape.preset.unwrap().options.map(preset =>
+            [preset, resolveExecution(p, { preset }, p.limits?.reviews ?? cfg.limits.reviews)])),
           models: resolveModels(cfg, p, {}),
           qaAgent: !!(p.models?.qa?.provider || cfg.models.qa?.provider),
           customRemediation: !!(p.models?.remediation || cfg.models.remediation),
@@ -275,6 +304,7 @@ export function dashboardServer(root: string) {
         return json(res, 200, {
           projects,
           taskRuns: true,
+          executionNames,
           defaultLimits: cfg.limits,
           aliases: Object.keys(cfg.aliases),
           efforts: effort.options,
@@ -412,7 +442,13 @@ export function dashboardServer(root: string) {
       const [name] = selectProject(cfg, b.ticket ?? 'TASK-1', b.project);
       let command: string = b.action;
       const args = ['--project', name];
+      if (b.execution && b.action !== 'run') throw Error('Execution options require a new run.');
       if (b.action === 'run') {
+        for (const [key, value] of Object.entries(b.execution ?? {})) {
+          const flag = executionNames[key as keyof typeof executionNames];
+          args.push('--' + (value === false ? 'no-' : '') + flag);
+          if (typeof value !== 'boolean') args.push(String(value));
+        }
         const models = b.models ?? {
           implementation: { model: b.model, effort: b.effort },
           review: { model: b.reviewModel, effort: b.reviewEffort },
@@ -445,6 +481,24 @@ export function dashboardServer(root: string) {
           if (!b.confirmed || !r.head || r.status !== 'blocked') throw Error('Confirm the verification deferral.');
           command = 'retry';
           args.push('--stage', r.stage, '--defer-verification', '--revision', r.head);
+        }
+        if (b.action === 'continue-to-handoff') {
+          if (!continuationPlan(r) || !b.confirmed || b.limits) throw Error('Confirm the current continuation plan.');
+          command = 'retry';
+          args.push('--stage', r.stage, '--continue-to-handoff');
+        }
+        if (b.action === 'extend-fixes' || b.action === 'revalidate-fixes') {
+          const option = recoveryOption(r);
+          if (!option || option.action !== b.action || b.limits) throw Error('Recovery is unavailable on this run.');
+          command = 'retry';
+          args.push('--stage', r.stage);
+          if (option.action === 'extend-fixes') {
+            args.push('--max-fixes', String(option.limit + 1));
+            if (option.attempts) {
+              if (!b.confirmed) throw Error('Confirm both fix limits before resuming.');
+              args.push('--limit', 'findingAttempts=' + (option.attempts + 1));
+            }
+          } else args.push('--revalidate-fixes', '--revision', option.head);
         }
         if (b.action === 'resume' && r.status === 'blocked') {
           command = 'retry';

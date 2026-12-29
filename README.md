@@ -99,6 +99,10 @@ cancel or resume.
 
 After setup, run `devloop ui` and open the URL it prints. The default is [http://127.0.0.1:4317](http://127.0.0.1:4317). Select **New Run** to choose a project and enter a Linear ticket or a task description.
 
+In **New run**, choose an **Execution preset** and expand **Workflow overrides** to change individual limits, test scope or validation stages. The preview updates as you edit. Blank limits and Default selections inherit the selected preset and project settings. **Reset overrides** keeps the preset. **Copy run command** includes the same options as **Start run**.
+
+Open a run card to see its saved plan, completed and skipped stages, iteration counts, check results and unresolved findings. If the server was already running during an upgrade, restart it and refresh the page to load the new controls.
+
 If port 4317 is in use, run `devloop ui --port 4318` and open [http://127.0.0.1:4318](http://127.0.0.1:4318).
 
 ## Local setup
@@ -146,6 +150,8 @@ Edit the private config at `~/.devloop/config.json` or `$DEVLOOP_HOME/config.jso
 ### Linear tickets
 
 Devloop reads Linear tickets through MCP in the **implementation agent’s local CLI**. If the server is already configured and signed in there, reuse its name. Task descriptions work without Linear.
+
+Ticket intake supports Linear’s `RetrieveEntities` and `DescribeEntityTypes` tools and the older `get_issue` and `list_comments` pair. Codex uses the configured MCP server directly for intake. Devloop checks the issue identity and requires complete comment pages, including confirmation when there are no comments. If a fetch reports missing tool results, check which tools that server exposes before signing in again.
 
 **Codex**
 
@@ -430,18 +436,76 @@ only the workspace's labeled containers, anonymous service volumes, and
 network. The worktree and Git branch are retained. Restart creates fresh
 test services. Automated browser QA uses a separate runtime.
 
+## Recover a blocked run
+
+**Continue to handoff** shows what remains and the proposed limits before you start. It keeps the branch, draft and review cap. It uses the saved allowance when fixes remain. On an exhausted fix budget it authorizes up to four additional passes (100 total maximum). An enabled browser stage with fewer than three allowed runs gets a total of three. If an additional per-finding attempt is necessary it is shown on the card. Disabled stages stay off. Use `devloop retry DEMO-123 --stage implement --continue-to-handoff` (or `--stage checks` for missing coverage). Ordinary Resume never raises limits.
+
+When the only remaining blockers are test findings marked unresolved before their cited tests ran, DevLoop can collect evidence automatically once per revision. All cited checks must pass on that revision and include eligible test evidence. This uses one read-only agent turn within the existing budget. The agent must identify the exercised assertions. Missing evidence still blocks handoff.
+
+**Revalidate fixes** reruns enabled checks on the saved final commit. When they pass, a single read-only agent turn collects missing evidence for the tracked findings and remaining acceptance gaps. This uses the existing agent budget, leaves the review and fix counts unchanged, and never grants independent approval. Missing or failing proof still blocks handoff. The CLI equivalent is `devloop retry DEMO-123 --stage checks --revalidate-fixes --revision FULL_SHA`.
+
+**Allow one more fix & resume** increases an exhausted fix limit by one and continues on the same branch and draft PR. It preserves review, per-finding and browser limits. For a run stopped before implementation at two fixes, use `devloop retry DEMO-123 --stage implement --max-fixes 3`. If a failed final check also exhausted the per-finding limit, **Raise both limits & resume** explicitly adds one to each displayed limit. The CLI requires both overrides, for example `devloop retry DEMO-123 --stage checks --max-fixes 3 --limit findingAttempts=3`. Save any additional instructions before choosing recovery.
+
 ## When to increase a run budget
 
 The dashboard shows a suggested next step alongside the limit that stopped the
 run. Increase that limit when the run has made progress and you can identify
-the next fix or check. For a review limit, give an actionable blocker one
-additional round. If CI fails, open the failing jobs first and decide whether
+the next fix or check. Increase the review limit only if you want another independent review. If CI fails, open the failing jobs first and decide whether
 the failure needs a code fix or test environment repair.
 
 For missing sign-in, an unavailable runner, an unprepared database, or a
 missing provider sandbox, resolve the prerequisite and retry at the existing
 budget. Cleanup suggestions can wait. If another round repeats the same
 finding without progress, inspect the run details before adding more budget.
+
+## Execution presets
+
+Use a preset on a new ticket or local task. A plain run uses standard mode.
+
+```sh
+devloop run DEMO-1 --preset lightweight
+devloop run DEMO-2 --max-reviews 1 --no-browser-qa
+devloop run DEMO-3 --preset standard --no-browser-qa
+devloop run DEMO-4 --preset lightweight --browser-qa
+devloop run DEMO-5 --preset high-assurance --max-fixes 3 --max-browser-iterations 2
+devloop run --project demo --task "Update the help text" --test-scope relevant --no-optional-validation
+```
+
+The same first four requests work as short instructions. Pass the instruction separately from the ticket or task. Devloop rejects unknown phrases and never interprets issue text as execution settings.
+
+```sh
+devloop run DEMO-1 --execution "Run DevLoop in lightweight mode."
+devloop run DEMO-2 --execution "Run DevLoop with one code review and no browser QA."
+devloop run DEMO-3 --execution "Run DevLoop in standard mode but skip browser QA."
+devloop run DEMO-4 --execution "Run DevLoop in lightweight mode with browser QA enabled."
+```
+
+| Preset | Review cap | Fix cap | Browser QA | Tests |
+| --- | --- | --- | --- | --- |
+| lightweight | 1 | 5 | Off, up to 3 attempts if enabled | Relevant |
+| standard | Existing review budget (normally 3) | Existing budgets | Existing applicability and budgets | All configured |
+| high-assurance | 5 | 5 | Existing applicability, up to 3 attempts | All configured, rerun after review |
+
+High assurance requests a second independent opinion if the first review is clean and the cap allows it. Later rounds verify fixes. Every preset enables optional validation by default. Existing per-finding, consecutive check failure, time, token and agent budgets still apply.
+
+Set defaults in a project's `execution` object, for example `"execution": {"preset":"standard","browserIterations":2}`. The selected preset supplies defaults. Explicit project fields override those defaults, then `--execution` instructions override project fields, then individual flags win. The plan is saved with the run. No complexity estimate selects or changes a preset.
+
+| Run flag | Project field | Meaning |
+| --- | --- | --- |
+| `--preset` | `preset` | One of the three names above |
+| `--max-reviews N` | `reviews` | 1–20 independent review rounds. The existing `--limit reviews=N` also works. Supply one or the other. |
+| `--max-fixes N` | `fixes` | 0–100 remediation attempts across review, checks, browser and CI combined |
+| `--browser-qa` / `--no-browser-qa` | `browserQA` | Enable the configured browser workflow when applicable or skip it entirely. Enabling requires a browser configuration. |
+| `--max-browser-iterations N` | `browserIterations` | 1–100 browser passes across revisions, including explicit reruns |
+| `--tests` / `--no-tests` | `tests` | Enable or skip automated test commands |
+| `--test-scope relevant\|all` | `testScope` | Relevant excludes test commands marked `"extended": true`. All includes them. Existing changed-file filters still apply. |
+| `--optional-validation` / `--no-optional-validation` | `optionalValidation` | Enable or skip optional commands and optional browser evidence assessment |
+
+Each project check defaults to `"kind":"test"`. Mark required non-test checks such as lint with `"kind":"validation"` and discretionary checks with `"kind":"optional"`. Keep separate commands for independently controlled checks. Devloop does not guess what a command runs. Required GitHub workflows and manual approval gates remain in force.
+
+Every preset includes a fix pass for actionable findings in the last allowed review, subject to the separate fix and per-finding limits. Devloop runs the relevant checks on the changed revision and proceeds to the usual CI and handoff stages when the evidence is sufficient. It does not launch another review or require human confirmation just because the review limit was reached. Explicit manual QA, required validation and independent verification of GitHub review replies still apply.
+
+The launcher prints the resolved plan and warnings. A null iteration cap means existing budgets apply. Foreground output and `devloop status TICKET` include completed and skipped stages, counts, current validation results, risks, unresolved findings and the stop reason.
 
 ## Run controls
 
@@ -501,10 +565,12 @@ Set `review.scoped` (and `implementation.scoped`) to file names such as `["AGENT
 
 ## Review loop
 
+These are the standard defaults. See [Execution presets](#execution-presets) for overrides.
+
 1. **Checks before review.** After the draft is pushed, every configured check runs before the reviewer does. A failure goes back to the implementer as a *check* fix and the checks rerun, without using a review round. After `limits.checkFixes` (default 3) consecutive failed fixes the run blocks for the developer. A check with `beforeReview: false` runs only after review (use it for slow suites); browser QA always runs after review because it needs the reviewer's scenarios. The checks stage still runs everything and reuses results that already passed on the same revision, so nothing is skipped silently.
 2. **Initial review is comprehensive**: requirements, correctness, security and data handling, callers, conventions, tests. Later rounds are *verification* rounds: the reviewer is given the tracked findings and the fix diff, checks each one itself (the implementer's summary is not evidence), and reports only unresolved blockers, regressions from the fix, and substantive new issues.
-3. **Findings have identity.** Each finding gets an id (`F1`, `F2`, ...) and a status: `open` (blocking), `deferred` (optional or dependency, shown in the PR handoff and dashboard but never remediated), `resolved`, or `dismissed` with the reviewer's reasoning. An id-less repeat is matched by file and wording, so it is a repeat rather than a new finding. Repetition never changes kind or severity: a deferred finding becomes a blocker only when the reviewer returns it with `newEvidence`. A convention finding must cite the guidance file and rule (`rule`); without one it stays optional. Every outstanding blocker needs an explicit disposition (still open, resolved or dismissed). One the reviewer omits stays open, and the reviewer is asked once, focused on just those blockers, without a new review round or any implementation turn. If it is still omitted the run pauses for the developer. Omissions and remediation attempts are counted separately.
-4. **Bounded convergence.** Only open blockers trigger remediation. `limits.reviews` (default 3) is the number of review rounds. A blocker still open when the last round ends pauses the run with the blocker listed (nothing is remediated that cannot be re-reviewed), and a run is never marked done because a limit was reached. A blocker remediated `limits.findingAttempts` times (default 2) and still reported blocks the run for the developer. A developer's instructions reset both counters.
+3. **Finding lifecycle.** A new blocker is `open`. The implementer returns one `findingUpdates` entry per ID with its disposition, supporting evidence and exact check names. An `addressed` finding has a changed snapshot and evidence for the fix. A subsequent independent review can mark it `verified` or reopen it. Older saved `resolved` findings display as verified. A missing, conflicting or inadequate disposition, a remaining material risk, or a fix without passing validation is `unresolved`. Optional suggestions and dependencies remain `deferred`. Reviewers may dismiss mistaken findings with a reason.
+4. **Final validation.** Devloop sends failing tests back for repair while the fix, consecutive check and browser budgets permit. Repairs consume a fix pass without charging a new review or another attempt against every review finding. Previously failing checks must pass on the new commit. When the original review recorded coverage gaps, one read-only evidence pass can link current test results and browser observations to the requirements. It cannot remove existing assertions or independently approve a fix. Devloop can request a focused coverage fix if proof is missing. Devloop checks each final fix against passing results on that commit. Every blocking fix needs a passing test or observed browser QA on that commit. Validation-only and optional checks can supplement tests. They cannot establish a fix or functional acceptance by themselves. DevLoop excludes `git diff --check` even in older configurations and requires a positive Jest test count for `--passWithNoTests`. Mark other non-test commands with `"kind":"validation"`. A skipped check cannot prove a fix. A summary alone cannot clear findings from an older run. Required checks, material acceptance gaps, unresolved blockers and pending decisions can stop handoff. Disabled optional checks and browser QA are disclosed without requiring another review. The dashboard and CLI distinguish addressed findings from independently verified ones. Raising the review limit explicitly allows a further review.
 
 `devloop metrics TICKET` prints what the ledger and event log recorded for a run: gross, cached and uncached input and output tokens, turns and seconds by kind (initial implementation, remediation for checks, review or CI, initial review, verification review), per review round, finding counts per round (new, repeated, resolved, dismissed, reopened, omitted), the findings' current statuses, pre-review check failures, and each human intervention. Only usage the provider reports is counted; runs recorded before these changes are attributed by turn order.
 

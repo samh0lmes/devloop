@@ -95,3 +95,18 @@ test('a legacy PR screenshot gap is optional while the underlying behavior still
   r.browserEvidence.scenarios[0].status = 'failed';
   assert.match(acceptanceBlocker(r) ?? '', /search \(failed\)/);
 });
+
+test('a validation command cannot prove an outcome or fill a verification gap', () => {
+  const r = fixture();
+  r.p.checks.push({ name: 'Style', kind: 'validation', argv: ['lint'] });
+  r.checksHead = r.finalFixHead = r.head;
+  r.checks = ['Style', 'Unit tests'].map(name => ({ name, exit: 0, output: 'ok' }));
+  const style = { ...scopes.verification[0], name: 'Style' };
+  r.review!.acceptanceCriteria = [{ ...scopes, verification: [style] }];
+  assert.match(acceptanceBlocker(r)!, /passing test/);
+  r.review!.acceptanceCriteria = [{ ...scopes, gap: 'Missing cross-account assertion' }];
+  r.fixCoverage = { head: r.head!, criteria: [{ id: 'scopes', checks: [style] }] };
+  assert.match(acceptanceBlocker(r)!, /Missing cross-account assertion/);
+  r.fixCoverage.criteria[0].checks = scopes.verification;
+  assert.equal(acceptanceBlocker(r), undefined);
+});

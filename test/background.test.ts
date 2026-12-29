@@ -61,9 +61,10 @@ test('detached workers acknowledge ownership, survive launcher exit and accept c
   try {
     const pid = start('run', 'DEMO-1');
     await waitStatus('running');
-    const other = start('run', 'DEMO-2');
+    const other = start('run', 'DEMO-2', '--execution', 'Run DevLoop with one code review and no browser QA.', '--max-fixes', '2');
     assert.notEqual(other, pid);
-    await waitStatus('running', 'DEMO-2');
+    const { execution } = await waitStatus('running', 'DEMO-2');
+    assert.deepEqual([execution.reviews, execution.fixes, execution.browserQA], [1, 2, false]);
     const busy = cli('run', 'DEMO-3');
     assert.equal(busy.status, 1);
     assert.match(busy.stderr, /Execution limit reached \(2\)/);

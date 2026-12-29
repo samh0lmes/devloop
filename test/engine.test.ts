@@ -62,6 +62,7 @@ function fixture(t: any, key = 'DEMO-1') {
     async snapshot() {
       r.head = 'sha' + r.turns;
     },
+    async collectFixEvidence() { throw Error('Unexpected evidence collection'); },
     async review() {
       calls.push('review');
       return ok;
@@ -116,12 +117,12 @@ test('review treats an unmapped acceptance criterion as an actionable test findi
   r.limits = { ...r.limits, reviews: 1 };
   a.review = async () => ({ ...ok, findings: [], acceptanceCriteria: [] });
   await run();
-  assert.equal(r.status, 'paused');
+  assert.equal(r.status, 'blocked');
   assert.equal(r.approval, undefined);
   assert.equal(r.findings?.[0].category, 'test');
-  assert.equal(r.findings?.[0].status, 'open');
+  assert.equal(r.findings?.[0].status, 'unresolved');
   assert.match(r.findings?.[0].remediation ?? '', /Missing reviewed criterion refund/);
-  assert.ok(!calls.includes('checks') && !calls.includes('publish'));
+  assert.ok(calls.includes('checks') && !calls.includes('publish'));
 });
 
 test('a passing unrelated command cannot clear a material verification gap', async (t) => {
@@ -162,10 +163,11 @@ test('a browser failure at the review limit refreshes the published draft with c
   };
   a.checks = async () => [{ name: 'Browser QA', exit: 1, output: 'Browser assertion failed' }];
   await run();
-  assert.equal(r.status, 'paused');
-  assert.equal(r.approval, undefined);
+  assert.equal(r.status, 'blocked');
+  assert.match(r.reason, /Required validation failed: Browser QA/);
+  assert.equal(r.limitStop, undefined);
   assert.equal(r.reviewedHead, r.head);
-  assert.ok(calls.includes('refresh:paused:1'));
+  assert.ok(calls.includes('refresh:blocked:1'));
 });
 
 test('blocked browser verification retries on the reviewed revision before publishing or starting CI', async (t) => {
@@ -342,7 +344,7 @@ test('a fix review keeps prior required browser scenarios when the decisions are
   assert.equal(f.r.status, 'done');
   assert.deepEqual(f.r.review?.browserScenarios, [filters, paging]);
 });
-test('all blocking reviews exhaust the shared three-round limit', async (t) => {
+test('three rounds permit three fixes and missing final evidence blocks publication', async (t) => {
   const f = fixture(t);
   const drafts: string[] = [];
   f.a.draft = async () => {
@@ -354,12 +356,13 @@ test('all blocking reviews exhaust the shared three-round limit', async (t) => {
     return { ...distinctBlocker(f.r.rounds), resolved: f.r.rounds > 1 ? [{ id: 'F' + (f.r.rounds - 1), status: 'resolved' as const, evidence: 'fixed' }] : [] };
   };
   await f.run();
-  assert.equal(f.r.status, 'paused');
-  assert.equal(f.r.limitStop?.metric, 'reviews');
+  assert.equal(f.r.status, 'blocked');
+  assert.match(f.r.reason, /Missing fix evidence.*F3/);
+  assert.equal(f.r.limitStop, undefined);
   assert.equal(f.r.rounds, 3);
-  assert.equal(f.r.turns, 6);
+  assert.equal(f.r.turns, 7);
   assert.equal(f.r.pr, 'https://example.invalid/pr/1');
-  assert.equal(new Set(drafts).size, 3);
+  assert.equal(new Set(drafts).size, 4);
   assert.ok(!f.calls.includes('publish'));
   assert.ok(!f.calls.includes('handoff'));
 });

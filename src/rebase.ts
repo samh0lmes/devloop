@@ -79,7 +79,7 @@ export async function rebaseRun(r: Run, db: Store, signal: AbortSignal, patch?: 
       priorReviewRounds: (r.priorReviewRounds ?? 0) + db.reviewRounds(r),
       dependencies: r.dependencies?.filter(({ scope }) => scope !== 'implementation'),
     };
-    for (const field of ['approval', 'verified', 'review', 'checks', 'browserEvidence', 'browserNeeded', 'qaAssessment',
+    for (const field of ['approval', 'verified', 'finalFixHead', 'finalChecks', 'coverageRepair', 'fixCoverage', 'revalidateHead', 'review', 'checks', 'browserEvidence', 'browserNeeded', 'qaAssessment',
       'qaThread', 'reviewThread', 'session', 'remediationSession', 'implementationAttempt', 'implementationDecisionCount',
       'remediating', 'feedback', 'failureKind', 'limitStop', 'findings', 'findingsRound', 'precheck', 'fixKind', 'checkFixes', 'unverified', 'verificationRetries', 'verificationRetry'] as const) delete rebased[field];
     await clean(rebased, signal);

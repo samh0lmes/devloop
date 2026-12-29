@@ -104,6 +104,12 @@ export const fileOp = z.strictObject({
   to: z.string().max(300).nullable(),
 });
 export const implementation = z.strictObject({
+  findingUpdates: z.array(z.strictObject({
+    id: z.string().trim().min(1).max(20),
+    status: z.enum(['addressed', 'unresolved']),
+    evidence: z.string().trim().min(1).max(600),
+    checks: z.array(z.string().trim().min(1).max(200)),
+  })).optional(),
   summary: z.string().min(1),
   commitMessage: z.string().trim().min(1).max(120).nullish(),
   humanInput: humanQuestion.nullable().optional(),
@@ -114,6 +120,16 @@ export const implementation = z.strictObject({
   browserScenarios: browserScenarios.optional(),
   fileOps: z.array(fileOp).max(200).optional(),
 });
+export const fixEvidence = z.strictObject({
+  findingUpdates: implementation.shape.findingUpdates.unwrap(),
+  unverified: z.array(z.strictObject({ id: browserScenarioId, reason: z.string().trim().min(1).max(600) })).optional(),
+  coverage: z.array(z.strictObject({
+    id: browserScenarioId,
+    checks: z.array(verificationReference).min(1),
+    report: z.string().trim().min(1).max(600).nullish(),
+  })),
+});
+export type FixEvidence = z.infer<typeof fixEvidence>;
 export type Review = z.infer<typeof review>;
 export type Implementation = z.infer<typeof implementation>;
 export const qaAssessment = z.strictObject({
@@ -131,7 +147,7 @@ export function resultContract(role: WorkerRole, responding = false) {
       reason: z.string().trim().min(1).max(400).nullable(),
     })).max(8).nullable(),
   });
-  return implementation.required().extend({ commitMessage: implementation.shape.commitMessage });
+  return implementation.required().extend({ findingUpdates: implementation.shape.findingUpdates, commitMessage: implementation.shape.commitMessage });
 }
 export class Human extends Error {}
 export class Unresolved extends Human {}

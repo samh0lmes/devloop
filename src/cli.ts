@@ -4,6 +4,7 @@ import { show, controlVersion } from './status.ts';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
+import { continueToHandoff, recoverFixes, executionFlags, executionPlan, executionProject, resolveExecution, runExecution } from './execution.ts';
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -67,7 +68,10 @@ devloop address-reviews TICKET [--project NAME]
 devloop publish-screenshots TICKET --revision SHA --confirm [--project NAME]
 devloop delete TICKET --confirm [--project NAME]
 devloop respond TICKET "RESPONSE" [--stage implement] [--resume [--limit NAME=VALUE]]
-devloop retry TICKET --stage STAGE [--project NAME] [--defer-verification --revision SHA] [--token-budget TOTAL] [--extend-minutes N]
+devloop retry TICKET --stage STAGE [--project NAME] [--continue-to-handoff | --max-fixes TOTAL | --revalidate-fixes --revision SHA | --defer-verification --revision SHA] [--token-budget TOTAL] [--extend-minutes N]
+run accepts --preset lightweight|standard|high-assurance, --execution "Run DevLoop ...",
+--max-reviews N, --max-fixes N, --[no-]browser-qa, --max-browser-iterations N,
+--[no-]tests, --test-scope relevant|all and --[no-]optional-validation.
 run, resume and retry accept repeated --limit NAME=VALUE overrides.
 Set --provider, --model and --effort for implementation. Prefix these with
 review-, remediation- or qa- for the other stages. Use --scripted-qa to skip QA agent assessment.
@@ -116,6 +120,7 @@ async function main() {
   } = parseArgs({
     allowPositionals: true,
     options: {
+      ...executionFlags,
       port: { type: 'string' },
       'if-version': { type: 'string' },
       'feedback-image': { type: 'string' },
@@ -138,6 +143,8 @@ async function main() {
       base: { type: 'string' },
       answer: { type: 'string' },
       confirm: { type: 'boolean' },
+      'continue-to-handoff': { type: 'boolean' },
+      'revalidate-fixes': { type: 'boolean' },
       'defer-verification': { type: 'boolean' },
       stage: { type: 'string' },
       'extend-minutes': { type: 'string' },
@@ -203,7 +210,7 @@ async function main() {
     throw Error(usage);
   if (v['defer-verification'] && (cmd !== 'retry' || !v.revision))
     throw Error('--defer-verification requires retry and --revision SHA');
-  if (v.revision !== undefined && ((!['browser-qa', 'publish-screenshots'].includes(cmd) && !v['defer-verification']) ||
+  if (v.revision !== undefined && ((!['browser-qa', 'publish-screenshots'].includes(cmd) && !v['defer-verification'] && !v['revalidate-fixes']) ||
       !/^[a-f0-9]{40}$/.test(v.revision))) throw Error('Expected a full commit SHA for a revision-specific command.');
   if ((v.patch !== undefined || v['patch-base'] !== undefined) &&
     (cmd !== 'rebase' || !v.patch || !/^[a-f0-9]{40}$/.test(v['patch-base'] ?? '')))
@@ -229,6 +236,20 @@ async function main() {
   )
     throw Error('--limit requires run, resume, retry or respond --resume');
   const budgetOverrides = runLimits(v.limit);
+  const execution = runExecution(v);
+  const revalidate = v['revalidate-fixes'];
+  const continueRun = v['continue-to-handoff'];
+  if (continueRun && (cmd !== 'retry' || revalidate || v.limit || v['defer-verification'] ||
+      Object.keys(execution).length || v['token-budget'] || v['extend-minutes']))
+    throw Error('Use retry --continue-to-handoff without other overrides.');
+  const extendFixes = cmd === 'retry' && execution.fixes !== undefined && Object.keys(execution).length === 1;
+  if (cmd !== 'run' && !extendFixes && Object.keys(execution).length) throw Error('Execution flags require run');
+  if (revalidate && (cmd !== 'retry' || !v.revision || extendFixes || v['defer-verification'] || v.limit))
+    throw Error('Use retry --revalidate-fixes --revision SHA without other overrides.');
+  if (cmd === 'run' && budgetOverrides.reviews !== undefined) {
+    if (execution.reviews !== undefined) throw Error('Specify only one review limit');
+    execution.reviews = budgetOverrides.reviews;
+  }
   if (v['token-budget'] !== undefined && budgetOverrides.tokens !== undefined)
     throw Error('Specify one gross token override');
   if (
@@ -319,7 +340,8 @@ async function main() {
     throw Error('--base takes a branch name and is only valid with run');
   if (cmd !== 'run' && (v['scripted-qa'] || Object.values(flags).some((m) => Object.keys(m).length)))
     throw Error('Model flags are for new runs');
-  const [name, p] = selectProject(cfg, key, v.project);
+  const [name, project] = selectProject(cfg, key, v.project);
+  let p = project;
   const db = new Store(join(root, name));
   try {
     if (cmd === 'doctor') {
@@ -471,20 +493,26 @@ async function main() {
       }
       if (cmd === 'run') {
         if (!task && key.startsWith('TASK-')) throw Error('Use --task to start a local task.');
+        const plan = resolveExecution(p, execution, p.limits?.reviews ?? cfg.limits.reviews);
+        p = executionProject(p, plan);
         const models = resolveModels(cfg, p, flags);
         checkProviderAccess(p, models);
         r = newRun(root, name, key, v.base ? { ...p, base: v.base } : p, models, {
           ...cfg.limits,
           ...p.limits,
           ...budgetOverrides,
+          reviews: plan.reviews,
         });
+        r.execution = plan;
+        if (!plan.browserQA && project.browser) r.browserWaived = { at: new Date().toISOString() };
         r.task = task;
-        r.qaAgent = !v['scripted-qa'] && !!(
+        r.qaAgent = plan.optionalValidation && plan.browserQA && !v['scripted-qa'] && !!(
           Object.keys(flags.qa ?? {}).length || p.models?.qa?.provider || cfg.models.qa?.provider
         );
         db.save(r, 'created');
       }
       if (!r) throw Error('Run not found');
+      p = executionProject(project, r.execution);
       assertRunPaths(db.path, r);
       if (v['if-version'] && controlVersion(r) !== v['if-version'])
         throw Error('Run changed. Refresh and try again.');
@@ -746,6 +774,8 @@ async function main() {
         }
         if (v.stage !== r.stage || ['done', 'cancelled'].includes(r.status))
           throw Error('retry requires the current unfinished stage');
+        const continuation = continueRun ? continueToHandoff(r) : undefined;
+        if (extendFixes || revalidate) recoverFixes(r, execution.fixes, v.revision);
         if (v['token-budget'] !== undefined) {
           const total = Number(v['token-budget']);
           if (
@@ -766,6 +796,7 @@ async function main() {
             throw Error('Run limit exceeds 1440 minutes');
           r.limits.minutes += mins;
         }
+        if (r.stage === 'precheck' && r.finalFixHead === r.head) delete r.precheck;
         if (r.stage === 'preflight') {
           if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
             throw Error('The configured GitHub repository changed. Delete and start a new run.');
@@ -780,7 +811,7 @@ async function main() {
           await clean(r, AbortSignal.timeout(20000));
           deferVerification(r, db, v.revision);
         }
-        if (['checks', 'handoff'].includes(r.stage) && r.head && r.approval === r.head && (
+        if (!revalidate && ['checks', 'handoff'].includes(r.stage) && r.head && (r.approval === r.head || r.finalFixHead === r.head) && (
           v['defer-verification'] || r.verificationDeferral?.head === r.head ||
           r.browserNeeded && !browserQAPassed(r) && (p.browser?.flows.length || p.browser?.external) ||
           r.checks?.some(({ status }) => status === 'blocked')
@@ -805,7 +836,8 @@ async function main() {
         db.save(r, 'manual_retry', {
           deadline: r.deadline,
           tokenBudget: r.limits.tokens,
-          previous: previousStage,
+          previous: previousStage, continuation,
+          ...(extendFixes && { fixes: execution.fixes }), ...(revalidate && { revalidateHead: r.head }),
           ...(v['defer-verification'] && { verificationDeferral: r.verificationDeferral }),
         });
       }
@@ -851,9 +883,9 @@ async function main() {
               name +
               ', PID ' +
               process.pid +
-              ').',
+              ').' + (cmd === 'run' ? '\nExecution plan ' + privateJSON(executionPlan(r)) : ''),
           });
-        }
+        } else if (cmd === 'run') console.error('Execution plan ' + privateJSON(executionPlan(r)));
         await execute(r, actions(r, db, ctrl.signal), db, ctrl.signal);
       } finally {
         clearInterval(timer);

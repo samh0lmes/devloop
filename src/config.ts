@@ -1,3 +1,4 @@
+import { executionOptions } from './execution.ts';
 import { z } from 'zod';
 import { isAbsolute, join } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -155,7 +156,10 @@ export const projectSchema = z.strictObject({
     .optional(),
   setup: z.array(argv).default([]),
   teardown: z.array(argv).default([]),
+  execution: executionOptions.optional(),
   checks: z.array(z.strictObject({
+    kind: z.enum(['test', 'validation', 'optional']).optional(),
+    extended: z.boolean().optional(),
     name: z.string().min(1),
     argv,
     // Host checks use the worktree. A remote adapter must independently identify its deployment.
@@ -328,7 +332,7 @@ export function resolveModels(
   };
 }
 export function checkProviderAccess(project: Project, models: StageModels) {
-  if (!project.acknowledgeCodexReads && Object.values(models).some(m => agentProvider(m) === 'codex'))
+  if (!project.acknowledgeCodexReads && Object.entries(models).some(([stage, m]) => (stage !== 'qa' || project.browser) && agentProvider(m) === 'codex'))
     throw Error('Codex can run sandboxed commands and read files outside the worktree. To accept this risk set acknowledgeCodexReads: true on this project, or select Claude for all stages.');
 }
 export function validateModels(models: StageModels, catalog: Catalog, qa = false) {

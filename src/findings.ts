@@ -1,11 +1,15 @@
 import type { FindingCategory, Review, ReviewFinding } from './contract.ts';
-import type { Run } from './state.ts';
+import { stripVTControlCharacters } from 'node:util';
+import { browserQAPassed } from './browser-evidence.ts';
+import type { Run, Check } from './state.ts';
 
-export type FindingStatus = 'open' | 'resolved' | 'deferred' | 'dismissed';
+export type FindingStatus = 'open' | 'addressed' | 'verified' | 'unresolved' | 'deferred' | 'dismissed';
 export type TrackedFinding = Omit<ReviewFinding, 'id' | 'newEvidence'> & {
   id: string;
   status: FindingStatus;
   rationale?: string;
+  fixHead?: string;
+  checks?: string[];
   firstRound: number;
   lastRound: number;
   // Rounds in which a reviewer reported it. Repetition never changes kind or severity.
@@ -34,8 +38,8 @@ export function reconcile(r: Run, verdict: Review, round: number): RoundStats | 
   const known = (id?: string | null) => (id ? tracked.find((t) => t.id === id) : undefined);
   for (const entry of verdict.resolved ?? []) {
     const t = known(entry.id);
-    if (!t || (t.status !== 'open' && t.status !== 'deferred')) continue;
-    t.status = entry.status;
+    if (!t || t.status === 'verified' || t.status === 'dismissed') continue;
+    t.status = entry.status === 'resolved' ? 'verified' : 'dismissed';
     t.rationale = entry.evidence;
     t.lastRound = round;
     stats[entry.status]++;
@@ -74,17 +78,21 @@ export function reconcile(r: Run, verdict: Review, round: number): RoundStats | 
       match.kind = kind;
       if (match.status !== 'dismissed' || f.newEvidence) match.status = stateFor(kind);
       if (promote) match.rationale = f.newEvidence ?? undefined;
-    } else if (match.status === 'resolved') {
-      match.status = stateFor(kind); // The fix did not hold.
-      stats.reopened++;
+    } else if (['verified', 'addressed', 'unresolved'].includes(match.status)) {
+      if (match.status === 'verified') stats.reopened++;
+      match.status = stateFor(kind);
+      delete match.rationale;
+      delete match.checks;
+      delete match.fixHead;
     }
     stats.repeated++;
   }
   // Every outstanding blocker needs an explicit disposition. One the reviewer neither re-reports nor
-  // resolves or dismisses stays open and is listed for a verification retry; it is never implied fixed.
+  // resolves or dismisses remains unresolved. Silence is never evidence of a fix.
   r.unverified = [];
   for (const t of tracked) {
-    if (t.status !== 'open' || mentioned.has(t.id) || t.lastRound === round) continue;
+    if (!['open', 'addressed', 'unresolved'].includes(t.status) || mentioned.has(t.id) || t.lastRound === round) continue;
+    t.status = 'unresolved';
     t.unverified = (t.unverified ?? 0) + 1;
     r.unverified.push(t.id);
     stats.omitted++;
@@ -96,8 +104,62 @@ export function reconcile(r: Run, verdict: Review, round: number): RoundStats | 
 }
 
 export const omittedBlockers = (r: Run) => openBlockers(r).filter(({ id }) => r.unverified?.includes(id));
-export const openBlockers = (r: Run) => (r.findings ?? []).filter((f) => f.status === 'open' && f.kind === 'blocking');
+export const openBlockers = (r: Run) => (r.findings ?? []).filter((f) => (f.status === 'open' || f.status === 'unresolved') && f.kind === 'blocking');
 export const deferredFindings = (r: Run) => (r.findings ?? []).filter((f) => f.status === 'deferred' && f.kind !== 'dependency');
+
+// Bind each implementer disposition to the changed snapshot. A summary alone is not evidence.
+export function recordFixes(r: Run, updates = r.summary?.findingUpdates) {
+  for (const finding of openBlockers(r)) {
+    const entries = updates?.filter(update => update.id === finding.id) ?? [];
+    const update = entries.length === 1 ? entries[0] : undefined;
+    finding.fixHead = r.head;
+    finding.rationale = update?.evidence ?? 'Missing or ambiguous fix evidence.';
+    finding.checks = update?.status === 'addressed' ? update.checks : undefined;
+    finding.status = finding.checks?.length ? 'addressed' : 'unresolved';
+  }
+}
+
+// A successful command may be useful for validation without exercising any behavior.
+export function testEvidence(r: Run, check: Check) {
+  if (check.exit !== 0 || check.status) return false;
+  if (check.name === 'Browser QA' || check.name === 'Independent browser QA')
+    return browserQAPassed(r) && (!r.p.browser?.external || r.browserEvidence?.deploymentHead === r.head);
+  const configured = r.p.checks.filter(c => c.name === check.name);
+  if (configured.length !== 1 || r.execution?.tests === false) return false;
+  const { kind, argv } = configured[0];
+  if (kind && kind !== 'test') return false;
+  // Older projects left the kind unset for git diff --check.
+  if (argv[0].split('/').at(-1) === 'git' && argv.includes('diff') && argv.includes('--check')) return false;
+  // Jest can exit successfully without selecting any tests. Require its positive result summary.
+  return !argv.includes('--passWithNoTests') ||
+    /^Tests:\s+.*\b[1-9]\d* passed\b/m.test(stripVTControlCharacters(check.output));
+}
+
+export function supportedFix(r: Run, finding: TrackedFinding) {
+  if (!r.head || r.checksHead !== r.head || finding.fixHead !== r.head || !finding.checks?.length) return false;
+  const cited = finding.checks.map(name => r.checks?.filter(c => c.name === name) ?? []);
+  return cited.every(matches => matches.length === 1 && matches[0].exit === 0 && !matches[0].status) &&
+    cited.some(([check]) => testEvidence(r, check));
+}
+
+// An implementer may report a test gap before the runner executes its new assertions.
+// Passing the cited checks permits evidence collection only, never automatic resolution.
+export function canConfirmTests(r: Run, blockers: TrackedFinding[]) {
+  return blockers.length > 0 && blockers.every(f => {
+    const updates = r.summary?.findingUpdates?.filter(u => u.id === f.id);
+    return f.category === 'test' && f.status === 'unresolved' && updates?.length === 1 &&
+      updates[0].status === 'unresolved' && supportedFix(r, { ...f, checks: updates[0].checks });
+  });
+}
+
+// Re-evaluate saved evidence on retries, without re-running implementation or review.
+export function validateFixes(r: Run) {
+  for (const finding of r.findings ?? []) {
+    if (finding.kind !== 'blocking' || ['verified', 'dismissed', 'deferred'].includes(finding.status)) continue;
+    finding.status = supportedFix(r, finding) ? 'addressed' : 'unresolved';
+  }
+  return openBlockers(r);
+}
 
 export function blockerFeedback(blockers: TrackedFinding[]) {
   return JSON.stringify(blockers.map(({ id, severity, category, file, line, explanation, remediation, rule }) =>
@@ -110,7 +172,7 @@ export function countAttempts(blockers: TrackedFinding[]) {
 export const exhausted = (r: Run, limit: number) => openBlockers(r).filter((f) => f.attempts >= limit);
 
 export function trackingSummary(findings: TrackedFinding[] = []) {
-  const counts: Record<FindingStatus, number> = { open: 0, resolved: 0, deferred: 0, dismissed: 0 };
+  const counts: Record<FindingStatus, number> = { open: 0, addressed: 0, verified: 0, unresolved: 0, deferred: 0, dismissed: 0 };
   for (const f of findings) counts[f.status]++;
   return counts;
 }

@@ -92,3 +92,31 @@ test('stalled children and oversized output are bounded', async () => {
     /output limit/,
   );
 });
+
+test('Linear entity intake verifies the selected issue and complete comment pages', () => {
+  const project = configSchema.parse(example).projects.demo;
+  project.linear.teamIds = ['team'];
+  const issue = { identifier: 'DEMO-1', title: 'Test', description: '', teamId: 'team',
+    url: 'https://linear.app/example-workspace/issue/DEMO-1/test',
+    comments: [] as string[], labels: [], links: [], incomplete: null };
+  const raw = { type: 'Issue', id: 'uuid', identifier: issue.identifier, url: issue.url, team: { id: 'team' } };
+  const page = (offset: number, totalCount: number, ...items: string[]) => ({
+    ...raw, comments: { page: { offset, count: items.length, totalCount, hasMore: offset + items.length < totalCount }, items },
+  });
+  const read = (...entities: unknown[]) => checkedTicket(project, 'DEMO-1', issue,
+    new Map([['RetrieveEntities', entities.map(entity => ({ entities: [entity] }))]]));
+  const empty = page(0, 0);
+  assert.equal(read(raw, empty).identifier, issue.identifier);
+  assert.throws(() => read(raw), /comments/);
+  assert.throws(() => read({ ...empty, team: { id: 'other' } }), /workspace or team/);
+  assert.throws(() => read({ ...empty, trashed: true }), /workspace or team/);
+  assert.throws(() => read({ ...empty, type: 'Document' }), /workspace or team/);
+  assert.throws(() => read({ ...empty, url: issue.url.replace('example-workspace', 'foreign') }), /workspace or team/);
+  const first = page(0, 2, 'one'), last = page(1, 2, 'two');
+  assert.throws(() => read(first), /comments/);
+  issue.comments = ['one', 'two'];
+  assert.throws(() => read(last, last), /comments/);
+  assert.throws(() => read(first, { ...last, identifier: 'DEMO-2' }), /comments/);
+  assert.throws(() => read(first, { ...last, id: 'different-uuid' }), /comments/);
+  assert.deepEqual(read(first, last).comments, issue.comments);
+});

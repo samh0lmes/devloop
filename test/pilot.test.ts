@@ -25,7 +25,7 @@ import { chromeInstalled, form, loginServer } from './login-server.ts';
 import { agentBrowserTools } from '../src/external-browser.ts';
 const SENTINEL = 'SENTINEL-pw-9d41e07b';
 const SESSION = 'SESSION-cookie-4b7d90e1';
-async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 'external', manualQA = false) {
+async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 'external' | 'bounded', manualQA = false) {
   let site: Awaited<ReturnType<typeof loginServer>> | undefined;
   if (browserCase === 'external') {
     if (!chromeInstalled) return t.skip('Google Chrome is not installed');
@@ -225,7 +225,13 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
  fs.appendFileSync(rollout,JSON.stringify({type:'token_usage_record',timestamp:new Date().toISOString(),payload:{thread_id:session,turn_id:'t'+n,response_id:'r'+n,model:'fixture',usage}})+'\\n');
  let result;
  if(isTicket) {
-   for (const tool of ['get_issue','list_comments'])
+   if (${browserCase === 'pass'}) {
+     if (!args.includes('features.apps=false') || !args.some(arg => arg.startsWith('mcp_servers.linear.enabled_tools=') && arg.includes('RetrieveEntities')))
+       throw Error('Missing Linear intake configuration');
+     emit({type:'item.completed',item:{type:'mcp_tool_call',status:'completed',server:'linear',tool:'RetrieveEntities',
+       result:{structured_content:{entities:[{id:'uuid',type:'Issue',identifier:'DEMO-1',url:'https://linear.app/example-workspace/issue/DEMO-1/change-value',
+         comments:{page:{offset:0,count:0,totalCount:0,hasMore:false},items:[]}}]}}}});
+   } else for (const tool of ['get_issue','list_comments'])
      emit({type:'item.completed',item:{type:'mcp_tool_call',status:'completed',server:'linear',tool,
        result:{structured_content:tool==='get_issue'?{id:'DEMO-1',url:'https://linear.app/example-workspace/issue/DEMO-1/change-value'}:[]}}});
    result={identifier:'DEMO-1',teamId:null,title:'Change value',description:'Update file',
@@ -238,7 +244,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
    if(!isReview){
      const val=fs.readFileSync(cwd+'/value','utf8');if(!prior && val!=='0')throw Error('Started from existing work instead of main');
      fs.writeFileSync(cwd+'/value',prior?String(Number(val)+1):'2');
-     result={summary:'Updated value',acceptanceCriteria:${JSON.stringify([criterion])},decisions:[],limitations:[],humanInput:null,dependencies:[],fileOps:[],browserScenarios:${JSON.stringify(browserScenarios)}};
+     result={summary:'Updated value',findingUpdates:prior?[{id:'F1',status:'addressed',evidence:'Value now meets the threshold of three',checks:['real Node assertion']}]:[],acceptanceCriteria:${JSON.stringify([criterion])},decisions:[],limitations:[],humanInput:null,dependencies:[],fileOps:[],browserScenarios:${JSON.stringify(browserScenarios)}};
    }else{
      const pr=JSON.parse(fs.readFileSync(root+'/pr','utf8'));
      const published=cp.execFileSync('git',['--git-dir='+remote,'rev-parse','refs/heads/'+pr.branch],{encoding:'utf8'}).trim();
@@ -250,7 +256,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
      result={summary:fail&&!prior?'Need direction':'Reviewed diff',humanQA:[],manualQA:[],acceptanceCriteria:${JSON.stringify([reviewedCriterion])},browserScenarios:${JSON.stringify(browserScenarios)},humanInput:fail&&!prior?question:null,
        findings:fail&&prior?[{kind:'blocking',severity:'high',file:'value',line:1,explanation:'Expected 3',remediation:'Set 3'}]:[],
        // A verification review gives every outstanding blocker an explicit disposition.
-       resolved:fail?[]:[...prompt.matchAll(/"id":"(F\\d+)","status":"open"/g)].map(m=>({id:m[1],status:'resolved',evidence:'The fix diff corrects it'}))};
+       resolved:fail?[]:[...prompt.matchAll(/"id":"(F\\d+)","status":"(?:open|addressed)"/g)].map(m=>({id:m[1],status:'resolved',evidence:'The fix diff corrects it'}))};
    }
  }
  emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(result)}});
@@ -269,7 +275,7 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
   });
   const r = newRun(dir, 'demo', 'DEMO-1', p, resolveModels(cfg, p, browserCase === 'external' ? { qa: { provider: 'claude' } } : {}), {
       ...cfg.limits,
-      reviews: manualQA ? 6 : cfg.limits.reviews,
+      reviews: browserCase === 'bounded' ? 1 : manualQA ? 6 : cfg.limits.reviews,
       infraRetries: 4,
     }),
     db = new Store(join(dir, 'demo'));
@@ -392,6 +398,18 @@ async function pilot(t: TestContext, browserCase: 'pass' | 'fail' | 'missing' | 
     assert.ok(![SENTINEL, SESSION].some((secret) => JSON.parse(readFileSync(join(dir, 'pr'), 'utf8')).body.includes(secret)));
     return;
   }
+  if (browserCase === 'bounded') {
+    assert.equal(r.rounds, 1);
+    assert.equal(r.fixIterations, 1);
+    assert.equal(r.findings?.[0].status, 'addressed');
+    assert.equal(r.approval, undefined);
+    assert.equal(r.verified, r.head);
+    const pr = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
+    assert.equal(pr.isDraft, false);
+    assert.match(pr.body, /Final fixes validated without a further independent review/);
+    assert.doesNotMatch(pr.body, /Static review/);
+    return;
+  }
   assert.equal(r.browserEvidence?.scenarios[0].observed, 'Fixture value 4');
   const final = JSON.parse(readFileSync(join(dir, 'pr'), 'utf8'));
   assert.match(final.body, /Passed: \d+ passed/);
@@ -478,3 +496,4 @@ test('external browser QA never persists the login password in files, events or 
   (t) => pilot(t, 'external'));
 test('manual QA feedback resumes the same agent, branch and draft before approval',
   (t) => pilot(t, 'fail', true));
+test('one review and a validated fix reach PR handoff without independent approval of the fix', t => pilot(t, 'bounded'));
