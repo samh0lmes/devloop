@@ -89,37 +89,34 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   };
   if (r.status === 'paused' && r.reviewAfterSetup) return {
     title: 'Ready for independent review',
-    detail: 'Resume starts review and can run checks and update the draft PR.',
+    detail: 'Continue to check this revision and update the draft PR.',
   };
   const continuation = continuationPlan(r);
   if (continuation) return {
-    title: continuation.gaps.length ? 'Add the missing test coverage' : 'Continue fixing and testing',
-    detail: 'Allow up to ' + continuation.remaining + ' more fix passes on this branch. ' +
-      (continuation.attempts ? 'Allow up to ' + continuation.attempts + ' attempts per finding. ' : '') +
+    title: continuation.gaps.length ? 'Some requirements still need tests' : 'The fix limit was reached',
+    detail: 'Allow up to ' + continuation.remaining + ' more fix passes to finish testing.' +
+      (continuation.attempts ? ' Up to ' + continuation.attempts + ' attempts per finding.' : '') +
       (r.execution?.browserQA && !r.browserWaived && continuation.browserIterations != null
-        ? 'Allow up to ' + continuation.browserIterations + ' browser runs in total. ' : '') +
-      'Keep the review limit. Stop when checks pass or a blocker needs your input.',
+        ? ' Up to ' + continuation.browserIterations + ' total browser runs.' : ''),
   };
   const recovery = recoveryOption(r);
   if (recovery?.action === 'extend-fixes') return {
-    title: recovery.attempts ? 'Both fix limits reached' : 'Allow one more fix pass',
-    detail: 'Raise the fix limit from ' + recovery.limit + ' to ' + (recovery.limit + 1) +
-      (recovery.attempts ? ' and the per-finding attempt limit from ' + recovery.attempts + ' to ' + (recovery.attempts + 1) : '') +
-      ' and resume on this branch. The review and browser limits stay the same.',
+    title: 'The fix limit was reached',
+    detail: 'Allow one more fix pass' + (recovery.attempts ? ' and one more attempt per finding.' : '.'),
   };
   if (recovery?.action === 'revalidate-fixes') return {
-    title: 'Revalidate fixes on ' + recovery.head.slice(0, 8),
-    detail: 'Rerun enabled checks and use one read-only agent turn to collect missing evidence if checks pass. No edits or additional code review.',
+    title: 'The fix still needs verification',
+    detail: 'Run the current project checks and look for a passing test of the fix.',
   };
   if (r.status === 'blocked') {
     if (['checks', 'handoff'].includes(r.stage) && r.reason.startsWith('Browser QA is unverified'))
       return {
         title: 'Fix browser QA before retrying',
-        detail: 'Open Budgets & details to see what blocked the scenarios. Restore the test environment, then retry verification on the reviewed commit. Keep the current budget.',
+        detail: 'Restore the test environment, then retry browser verification. See Budgets & details for the error.',
       };
     return {
-      title: 'Resolve the blocker before retrying',
-      detail: 'Use the reason above to fix the prerequisite, then retry the current stage at the existing budget.',
+      title: 'The run is blocked',
+      detail: 'Address the issue below, then retry this step.',
     };
   }
   if (r.status !== 'paused' || r.failureKind !== 'budget') return;
@@ -152,6 +149,24 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
     detail: allowance + ' if work is still progressing and you can name the next fix or check. If the same issue keeps recurring, diagnose it first.',
   };
 }
+function budgetResume(r: Run) {
+  if (r.status !== 'paused' || r.failureKind !== 'budget') return;
+  const stop = r.limitStop;
+  const legacy = stop ? undefined : /^(\w+) limit reached \(([\d.]+) \/ [\d.]+\)$/.exec(r.reason);
+  const metric = stop?.metric ?? legacy?.[1];
+  const used = stop?.used ?? Number(legacy?.[2]);
+  if (!metric || !Number.isFinite(used)) return;
+  const name = metric === 'grossTokens' ? 'tokens' : metric;
+  const current = (r.limits as Record<string, number>)[name];
+  if (!(current <= used)) return;
+  const increment = ['tokens', 'uncachedPlusOutput', 'outputTokens'].includes(name)
+    ? Math.ceil(current / 10) : 1;
+  try {
+    return runLimits([name + '=' + (Math.floor(used) + increment)]);
+  } catch {
+    // The limit is already at its supported maximum.
+  }
+}
 function summary(r: Run, db: Store) {
   const review = ['paused', 'blocked', 'awaiting_human_input', 'awaiting_manual_qa'].includes(r.status)
     ? latestReview(r, db)
@@ -177,6 +192,7 @@ function summary(r: Run, db: Store) {
     kind: r.failureKind,
     limits: r.limits,
     limitStop: r.limitStop,
+    budgetResume: budgetResume(r),
     recovery: recoveryOption(r),
     continuation: continuationPlan(r),
     resumeAdvice: resumeAdvice(r, review),

@@ -254,6 +254,19 @@ If you already have a conflict-resolved patch containing the entire ticket diff 
 
 Set `concurrency` in the private config. The default is 2 active workers across projects in an installation. At capacity, a start or resume returns an error and can be retried when a slot is free. Each run has its own Git repository, worktree, branch, container name, sessions, usage and state. A worker exclusively owns its ticket, and another profile for the same GitHub repository cannot execute that ticket simultaneously.
 
+Use `{changed}` as a separate argument to run a host or container check on changed files. The optional `paths` list accepts Git pathspecs, and `extensions` filters by file extension. Devloop records the check as skipped when no files match.
+
+For example, this check runs only changed Rails specs in the project's test container.
+
+```json
+{
+  "name": "Related backend specs",
+  "kind": "test",
+  "paths": [":(glob)spec/**/*_spec.rb"],
+  "argv": ["bundle", "exec", "rspec", "{changed}"]
+}
+```
+
 Each container verification command has a fresh Docker container with its own filesystem mounts and loopback. App servers and browsers for one check share its container and use an in-container ready URL such as `http://127.0.0.1:3000`. Use a fresh browser context or profile for each flow. Devloop does not publish those ports on the host.
 
 PostgreSQL, Redis and other services reached through configured environment references can be shared, including across projects. Devloop serializes setup, verification probes, checks, browser QA and teardown across the installation. Use dedicated test services and idempotent hooks. Scope persistent fixtures, caches, and test namespaces with `DEVLOOP_RUN_ID` or reset them within a serialized stage. The lease protects overlapping stages. External users of a shared service and separate Devloop installations need their own isolation.
@@ -438,13 +451,13 @@ test services. Automated browser QA uses a separate runtime.
 
 ## Recover a blocked run
 
-**Continue to handoff** shows what remains and the proposed limits before you start. It keeps the branch, draft and review cap. It uses the saved allowance when fixes remain. On an exhausted fix budget it authorizes up to four additional passes (100 total maximum). An enabled browser stage with fewer than three allowed runs gets a total of three. If an additional per-finding attempt is necessary it is shown on the card. Disabled stages stay off. Use `devloop retry DEMO-123 --stage implement --continue-to-handoff` (or `--stage checks` for missing coverage). Ordinary Resume never raises limits.
+**Continue fixing** and **Add tests and continue** show what remains and the proposed limits before you start. It keeps the branch, draft and review cap. It uses the saved allowance when fixes remain. On an exhausted fix budget it authorizes up to four additional passes (100 total maximum). An enabled browser stage with fewer than three allowed runs gets a total of three. If an additional per-finding attempt is necessary it is shown on the card. Disabled stages stay off. Use `devloop retry DEMO-123 --stage implement --continue-to-handoff` (or `--stage checks` for missing coverage). When a run reaches a budget limit, **Raise limit and resume** shows the proposed increase on the card.
 
 When the only remaining blockers are test findings marked unresolved before their cited tests ran, DevLoop can collect evidence automatically once per revision. All cited checks must pass on that revision and include eligible test evidence. This uses one read-only agent turn within the existing budget. The agent must identify the exercised assertions. Missing evidence still blocks handoff.
 
-**Revalidate fixes** reruns enabled checks on the saved final commit. When they pass, a single read-only agent turn collects missing evidence for the tracked findings and remaining acceptance gaps. This uses the existing agent budget, leaves the review and fix counts unchanged, and never grants independent approval. Missing or failing proof still blocks handoff. The CLI equivalent is `devloop retry DEMO-123 --stage checks --revalidate-fixes --revision FULL_SHA`.
+**Retry verification** reruns the current project checks on the saved final commit, using the run's existing test scope. When they pass, a single read-only agent turn collects missing evidence for the tracked findings and remaining acceptance gaps. This uses the existing agent budget, leaves the review and fix counts unchanged, and never grants independent approval. Missing or failing proof still blocks handoff. The CLI equivalent is `devloop retry DEMO-123 --stage checks --revalidate-fixes --revision FULL_SHA`.
 
-**Allow one more fix & resume** increases an exhausted fix limit by one and continues on the same branch and draft PR. It preserves review, per-finding and browser limits. For a run stopped before implementation at two fixes, use `devloop retry DEMO-123 --stage implement --max-fixes 3`. If a failed final check also exhausted the per-finding limit, **Raise both limits & resume** explicitly adds one to each displayed limit. The CLI requires both overrides, for example `devloop retry DEMO-123 --stage checks --max-fixes 3 --limit findingAttempts=3`. Save any additional instructions before choosing recovery.
+The **Allow one more fix & resume** action in the run's review details increases an exhausted fix limit by one and continues on the same branch and draft PR. It preserves review, per-finding and browser limits. For a run stopped before implementation at two fixes, use `devloop retry DEMO-123 --stage implement --max-fixes 3`. If a failed final check also exhausted the per-finding limit, **Raise both limits & resume** explicitly adds one to each displayed limit. The CLI requires both overrides, for example `devloop retry DEMO-123 --stage checks --max-fixes 3 --limit findingAttempts=3`. Save any additional instructions before choosing recovery.
 
 ## When to increase a run budget
 

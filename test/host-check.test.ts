@@ -31,7 +31,7 @@ const base = { name: 'Lint', host: true as const };
 
 test('host checks expand {changed} to matching files and run on this machine', async () => {
   const r = repo();
-  const result = await runHostCheck(r, { ...base, extensions: ['.rb'],
+  const result = await runHostCheck(r, { ...base, extensions: ['.rb'], paths: ['x.rb', 'y.ts'],
     argv: ['node', '-e', 'console.log(process.argv.slice(1).join(","))', '--', '{changed}'] }, AbortSignal.timeout(20000), (v) => v);
   assert.equal(result.exit, 0);
   assert.match(result.output, /x\.rb/);
@@ -40,7 +40,7 @@ test('host checks expand {changed} to matching files and run on this machine', a
 
 test('a host check with no matching changed files is skipped, and a failing one reports its exit', async () => {
   const r = repo();
-  const skipped = await runHostCheck(r, { ...base, extensions: ['.md'], argv: ['node', '-e', '0', '{changed}'] }, AbortSignal.timeout(20000), (v) => v);
+  const skipped = await runHostCheck(r, { ...base, paths: ['spec/'], argv: ['node', '-e', '0', '{changed}'] }, AbortSignal.timeout(20000), (v) => v);
   assert.equal(skipped.status, 'skipped');
   const failed = await runHostCheck(r, { ...base, argv: ['node', '-e', 'console.error("lint broke");process.exit(3)'] }, AbortSignal.timeout(20000), (v) => v);
   assert.equal(failed.exit, 3);

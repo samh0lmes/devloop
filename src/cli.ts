@@ -776,6 +776,11 @@ async function main() {
           throw Error('retry requires the current unfinished stage');
         const continuation = continueRun ? continueToHandoff(r) : undefined;
         if (extendFixes || revalidate) recoverFixes(r, execution.fixes, v.revision);
+        if (revalidate) {
+          if (r.p.github.repo.toLowerCase() !== p.github.repo.toLowerCase())
+            throw Error('The configured GitHub repository changed. Use the original repository to retry.');
+          r.p.checks = p.checks;
+        }
         if (v['token-budget'] !== undefined) {
           const total = Number(v['token-budget']);
           if (

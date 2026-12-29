@@ -169,6 +169,7 @@ export const projectSchema = z.strictObject({
     // Set false for a check that should only run after review (for example a slow suite).
     beforeReview: z.boolean().optional(),
     extensions: z.array(z.string().regex(/^\.\w+$/)).optional(),
+    paths: z.array(z.string().min(1)).min(1).optional(),
     // Wait for a CI check-run on the head commit (for example a preview deploy) first.
     waitForCheckRun: z.strictObject({ name: z.string().min(1), timeoutSeconds: z.int().min(30).max(3600).default(900) }).optional(),
   })).min(1),

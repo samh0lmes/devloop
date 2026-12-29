@@ -174,8 +174,12 @@ section > h2 {
   margin: 10px 0;
   padding: 10px 12px;
 }
+.resume-advice .actions,
 .resume-advice .button {
   margin-top: 4px;
+}
+.attention-card > details {
+  margin: 8px 0;
 }
 .card textarea {
   margin: 10px 0 6px;
