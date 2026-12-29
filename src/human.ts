@@ -1,5 +1,6 @@
 import { humanQuestion, type HumanQuestion } from './contract.ts';
 import type { Run, Store } from './state.ts';
+import { browserLimitReached, prepareCheckRepair } from './execution.ts';
 import { resolution } from './decisions.ts';
 
 export function awaitInput(r: Run, question: HumanQuestion) {
@@ -60,10 +61,19 @@ export function recordResponse(
   }
   if (requestEdits && r.stage !== 'implement') {
     r.remediating = !r.manualFeedback;
-    r.fixKind = 'human';
-    // The developer has given direction, so earlier automatic attempts no longer count against a finding.
-    for (const finding of r.findings ?? []) finding.attempts = 0;
-    r.checkFixes = 0;
+    const failed = r.status === 'blocked' && r.stage === 'checks' && r.head &&
+      r.head === r.finalFixHead && r.head === r.checksHead && !r.pendingReviews &&
+      !r.verificationDeferral && !browserLimitReached(r)
+      ? r.checks?.filter(c => c.exit || c.status === 'blocked') : undefined;
+    if (failed?.length) {
+      r.fixKind = 'check';
+      r.feedback = prepareCheckRepair(r, failed.map(c => c.name), response);
+    } else {
+      r.fixKind = 'human';
+      // A new developer direction starts fresh finding attempts.
+      for (const finding of r.findings ?? []) finding.attempts = 0;
+      r.checkFixes = 0;
+    }
     r.stage = 'implement';
     r.approval = undefined;
     r.verified = undefined;

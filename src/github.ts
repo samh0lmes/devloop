@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Human } from './contract.ts';
-import { acceptanceBlocker, checksComplete } from './acceptance.ts';
+import { acceptanceBlocker, readyToPublish } from './acceptance.ts';
 import type { Run, Store } from './state.ts';
 import { command, success } from './proc.ts';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
@@ -117,8 +117,7 @@ async function currentPR(r: Run, s: AbortSignal) {
     !pr ||
     pr.headRefOid !== r.head ||
     !r.head ||
-    r.approval !== r.head ||
-    !checksComplete(r)
+    !readyToPublish(r)
   )
     throw new Human('PR head does not match the reviewed and tested revision');
   return pr;
@@ -139,7 +138,7 @@ async function syncPull(r: Run, s: AbortSignal, earlyDraft: boolean, db?: Store)
   await clean(r, s);
   await identity(r, s);
   if (!r.head || r.head === r.base) throw new Human('No implementation commit to publish');
-  if (!earlyDraft && (r.approval !== r.head || !checksComplete(r)))
+  if (!earlyDraft && !readyToPublish(r))
     throw new Human('Missing revision-bound evidence');
   let existing = await lookup(r, s);
   if (r.verificationDeferral?.head === r.head && (!existing?.isDraft || existing.headRefOid !== r.head))

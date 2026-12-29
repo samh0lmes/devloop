@@ -132,7 +132,11 @@ async function control(r, action, extra = {}, close = false) {
     });
     if (action === 'respond') drafts.delete(key);
     if (close && panel.open) panel.close();
-    msg(result.message);
+    const [message, plan] = action === 'run' ? result.message.split('\nExecution plan ') : [result.message];
+    if (plan) {
+      const resolved = JSON.parse(plan);
+      msg([message, presetLabels[resolved.preset], planSummary(resolved), ...resolved.warnings].join(' · '));
+    } else msg(message);
     await refresh();
     return true;
   } catch (e) {
@@ -345,7 +349,7 @@ function buildCard(r) {
       badge(r),
     ),
   );
-  const metadata = [r.branch, r.pr && ('PR #' + r.pr.split('/').at(-1)), r.environment && ('App ' + r.environment.toLowerCase())].filter(Boolean);
+  const metadata = [presetLabels[r.preset], r.branch, r.pr && ('PR #' + r.pr.split('/').at(-1)), r.environment && ('App ' + r.environment.toLowerCase())].filter(Boolean);
   if (metadata.length) d.append(el('p', 'muted workspace-meta', metadata.join(' · ')));
   const complete = () => button('Mark complete', () => {
     if (confirm('Move ' + r.ticket + ' to Finished runs and stop automatic reviews? This ends Devloop work permanently. QA and the PR stay unchanged.'))
@@ -396,28 +400,41 @@ function buildCard(r) {
         ? 'Limit updated. Resume when ready.'
         : labels[stop.name] + ' limit reached'
       : r.reason;
-    d.append(el('p', 'question', q?.question || pauseMessage || 'Run paused'));
+    const plan = r.continuation;
+    const reason = plan?.gaps.length ? 'Checks passed, but some requirements still need proof.' : pauseMessage;
+    d.append(el('p', 'question', q?.question || reason || 'Run paused'));
+    if (plan?.gaps.length) {
+      const list = el('ul', 'context');
+      for (const outcome of plan.gaps) list.append(el('li', '', outcome));
+      d.append(list);
+    }
     const guidance = resumeGuidance(r, stop);
     if (guidance) d.append(guidance);
-    if (r.latestReview) d.append(reviewOverview(r.latestReview));
+    const history = plan ? el('details') : d;
+    if (plan) {
+      history.append(el('summary', '', 'Review and finding details'));
+      d.append(history);
+    }
+    if (r.latestReview) history.append(reviewOverview(r.latestReview));
     if (r.tracking?.unresolved.length) {
       const section = el('section', 'review-overview');
-      const { open, deferred, resolved, dismissed } = r.tracking.counts;
+      const { open, deferred, addressed = 0, verified = 0, unresolved = 0, dismissed } = r.tracking.counts;
       section.append(el('h4', '', 'Findings across rounds'),
-        el('p', 'muted context', open + ' open · ' + deferred + ' deferred · ' + resolved + ' resolved · ' + dismissed + ' dismissed'));
+        el('p', 'muted context', open + ' open · ' + addressed + ' addressed · ' + verified + ' independently verified · ' + unresolved + ' unresolved · ' + deferred + ' deferred · ' + dismissed + ' dismissed'));
       const list = el('ul', 'review-findings');
       for (const finding of r.tracking.unresolved) {
         const item = el('li');
         const header = el('div', 'row');
         header.append(
-          el('span', finding.status === 'open' ? 'tag warm' : 'tag', finding.status === 'open' ? 'Unresolved blocker' : 'Deferred'),
+          el('span', finding.status === 'deferred' ? 'tag' : 'tag warm', finding.status === 'deferred' ? 'Deferred' : finding.status === 'open' ? 'Open' : 'Unresolved blocker'),
           el('small', 'muted', finding.id + ' · ' + finding.file + (finding.line ? ':' + finding.line : '') + ' · ' + finding.severity),
         );
         item.append(header, el('p', 'context', finding.explanation));
+        if (finding.status === 'unresolved' && finding.rationale) textLine(item, 'Latest evidence', finding.rationale);
         list.append(item);
       }
       section.append(list);
-      d.append(section);
+      history.append(section);
     }
     if (stop) d.append(budgetEditor(r, stop));
     if (q) {
@@ -458,8 +475,19 @@ function buildCard(r) {
       }
       await control(r, 'respond', { response: box.value.trim(), resume });
     };
+    const recovery = r.recovery;
+    const recoveryLabel = recovery?.attempts ? 'Raise both limits & resume'
+      : recovery?.action === 'extend-fixes' ? 'Allow one more fix & resume' : 'Revalidate fixes';
+    if (plan) row.append(button('Continue to handoff', async () => {
+      if (box.value.trim()) return msg('Save your instructions before continuing.', true);
+      await control(r, 'continue-to-handoff', { confirmed: true });
+    }, 'primary'));
+    if (recovery) row.append(button(recoveryLabel, async () => {
+      if (box.value.trim()) return msg('Save your instructions before starting recovery.', true);
+      await control(r, recovery.action, recovery.attempts ? { confirmed: true } : {});
+    }, plan ? 'link' : 'primary'));
     row.append(
-      button(q ? 'Respond & resume' : 'Resume', () => answer(true), 'primary'),
+      ...(!recovery ? [button(q ? 'Respond & resume' : 'Resume', () => answer(true), 'primary')] : []),
       button('Save instructions', () => answer(false)),
       button('Budgets & details', () => details(r), 'link'),
     );
@@ -563,12 +591,13 @@ async function refresh() {
     $('#error').textContent = 'Could not refresh saved runs. ' + e.message;
   }
 }
-function budgets(limits) {
+function budgets(limits, includeReviews = true) {
   const section = el('details'),
     grid = el('div', 'grid'),
     inputs = {};
   section.append(el('summary', '', 'Execution budgets'));
   for (const [k, label] of Object.entries(labels)) {
+    if (!includeReviews && k === 'reviews') continue;
     const input = el('input');
     input.type = 'number';
     input.min = k === 'infraRetries' ? 0 : 1;
@@ -593,6 +622,80 @@ function budgets(limits) {
     },
   };
 }
+const presetLabels = { lightweight: 'Lightweight', standard: 'Standard', 'high-assurance': 'High assurance' };
+function planSummary(plan) {
+  return [
+    plan.reviews + (plan.reviews === 1 ? ' review' : ' reviews') + ' max',
+    plan.fixes == null ? 'Existing fix budgets' : plan.fixes + (plan.fixes === 1 ? ' fix' : ' fixes') + ' max',
+    plan.browserQA ? 'Browser QA on' + (plan.browserIterations == null ? '' : ' (max ' + plan.browserIterations + ')') : 'Browser QA off',
+    plan.tests ? (plan.testScope === 'all' ? 'All tests' : 'Relevant tests') : 'Tests off',
+    'Optional validation ' + (plan.optionalValidation ? 'on' : 'off'),
+  ].join(' · ');
+}
+function executionControls(project, parent) {
+  const box = el('section', 'execution'),
+    preset = el('select'),
+    preview = el('p', 'context'),
+    warning = el('p', 'execution-warning'),
+    more = el('details'),
+    grid = el('div', 'grid'),
+    inputs = {};
+  for (const key of Object.keys(project.presets)) preset.add(new Option(presetLabels[key], key));
+  preset.value = project.preset;
+  preview.setAttribute('aria-live', 'polite');
+  more.append(el('summary', '', 'Workflow overrides'), grid);
+  box.append(field('Execution preset', preset), preview, warning, more);
+  parent.append(box);
+  for (const [key, label, min, max] of [
+    ['reviews', 'Maximum review rounds', 1, 20], ['fixes', 'Maximum fix iterations', 0, 100],
+    ['browserQA', 'Browser QA'], ['browserIterations', 'Maximum browser iterations', 1, 100],
+    ['tests', 'Automated tests'], ['testScope', 'Test scope'], ['optionalValidation', 'Optional validation'],
+  ]) {
+    const input = el(min == null ? 'select' : 'input');
+    if (min != null) Object.assign(input, { type: 'number', min, max, step: 1 });
+    else {
+      input.add(new Option('', ''));
+      const choices = key === 'testScope' ? { relevant: 'Relevant', all: 'All' } : { true: 'On', false: 'Off' };
+      for (const [value, name] of Object.entries(choices)) input.add(new Option(name, value));
+    }
+    input.oninvalid = () => { more.open = true; };
+    inputs[key] = input;
+    grid.append(field(label, input));
+  }
+  inputs.browserQA.disabled = !project.browserConfigured;
+  more.append(button('Reset overrides', () => {
+    for (const input of Object.values(inputs)) input.value = '';
+    preset.dispatchEvent(new Event('change', { bubbles: true }));
+  }, 'link'));
+  function values() {
+    const result = { preset: preset.value };
+    for (const [key, input] of Object.entries(inputs)) {
+      if (input.disabled || !input.value) continue;
+      result[key] = input.type === 'number' ? input.valueAsNumber : key === 'testScope' ? input.value : input.value === 'true';
+    }
+    return result;
+  }
+  function update() {
+    const defaults = project.presets[preset.value];
+    for (const [key, input] of Object.entries(inputs)) {
+      if (input.type === 'number') input.placeholder = defaults[key] ?? 'Existing budgets';
+      else input.options[0].text = 'Default · ' + (typeof defaults[key] === 'boolean' ? defaults[key] ? 'On' : 'Off' : defaults[key]);
+    }
+    const plan = { ...defaults, ...values() };
+    inputs.browserIterations.disabled = !plan.browserQA;
+    inputs.testScope.disabled = !plan.tests;
+    preview.textContent = planSummary(plan) + (plan.fixes === 0 ? '' : '. DevLoop fixes failed tests automatically within these limits.');
+    warning.textContent = [
+      !plan.browserQA && (project.browserConfigured ? 'Verify UI changes manually.' : 'Browser QA is not configured for this project.'),
+      !plan.tests && 'Regression tests will be skipped.',
+      !plan.optionalValidation && 'Optional checks and QA assessment will be skipped.',
+    ].filter(Boolean).join(' ');
+    warning.hidden = !warning.textContent;
+    return plan;
+  }
+  return { values, update };
+}
+
 function newRun() {
   modal('New run');
   updateBanner(body);
@@ -642,6 +745,9 @@ function newRun() {
     const p = projects.find((p) => p.name === project.value);
     ticket.placeholder = (p.prefixes[0] || 'DEMO') + '-123';
     settings.replaceChildren();
+    const workflow = taskRuns && p.presets ? executionControls(p, settings) : null;
+    if (!workflow) settings.append(el('p', 'execution-warning', 'Restart the Devloop dashboard server to enable execution presets.'));
+    let qaGrid;
     const configuredModels = p.models ?? {};
     const providers = p.providers ?? [...new Set(Object.values(configuredModels).map((m) => m.provider ?? 'codex'))];
     const get = {};
@@ -692,24 +798,29 @@ function newRun() {
         list,
       );
       settings.append(grid);
-      get[stage] = () => ['inherit', 'scripted'].includes(provider.value) ? undefined : ({
+      if (stage === 'qa') qaGrid = grid;
+      get[stage] = () => grid.hidden || ['inherit', 'scripted'].includes(provider.value) ? undefined : ({
         provider: provider.value,
         model: model.value.trim() || 'default',
         ...(effort.value && effort.value !== 'default' && { effort: effort.value }),
       });
     }
-    const budget = budgets(p.limits);
+    const budget = budgets(p.limits, !workflow);
     settings.append(budget.section);
+    const readModels = () => Object.fromEntries(Object.entries(get).map(([stage, read]) => [stage, read()]));
     getValues = () => {
-      const models = Object.fromEntries(Object.entries(get).map(([stage, read]) => [stage, read()]));
+      const models = readModels();
       return {
         models,
         scriptedQA: !models.qa,
+        ...(workflow && { execution: workflow.values() }),
         limits: budget.values(),
       };
     };
     const update = () => {
-      const { models } = getValues();
+      const plan = workflow?.update();
+      if (qaGrid) qaGrid.hidden = !!plan && (!plan.browserQA || !plan.optionalValidation);
+      const models = readModels();
       const selection = (m) => [providerLabels[m.provider], m.model].filter(Boolean).join(' ');
       resolved.textContent = [
         p.name,
@@ -717,7 +828,7 @@ function newRun() {
         'Review ' + selection(models.review),
         ...(taskRuns ? [
           'Remediation ' + selection(models.remediation ?? models.implementation),
-          'Browser QA ' + (models.qa ? selection(models.qa) : 'scripted'),
+          ...(qaGrid?.hidden ? [] : ['Browser QA ' + (models.qa ? selection(models.qa) : 'scripted')]),
         ] : []),
       ].join(' · ');
     };
@@ -732,7 +843,7 @@ function newRun() {
   const actions = el('div', 'actions');
   const copy = button('Copy run command', async () => {
     if (!form.reportValidity()) return;
-    const { models, limits, scriptedQA } = getValues();
+    const { models, limits, scriptedQA, execution } = getValues();
     const input = runInput();
     const args = ['devloop', 'run', '--project', project.value, ...(input.task !== undefined ? ['--task=' + input.task] : [input.ticket])];
     for (const [stage, selection] of Object.entries(models)) {
@@ -741,6 +852,10 @@ function newRun() {
         args.push('--' + prefix + key, value);
     }
     if (scriptedQA) args.push('--scripted-qa');
+    for (const [key, value] of Object.entries(execution ?? {})) {
+      args.push('--' + (value === false ? 'no-' : '') + state.executionNames[key]);
+      if (typeof value !== 'boolean') args.push(String(value));
+    }
     if (base.value.trim()) args.push('--base', base.value.trim());
     for (const [key, value] of Object.entries(limits)) args.push('--limit', key + '=' + value);
     try {
@@ -976,6 +1091,8 @@ function acceptanceSection(data) {
       evidence.append(el('li', '', entry.name + ' · ' + entry.status + ' — ' + entry.assertion +
         (entry.reason ? ' (' + entry.reason + ')' : '')));
     }
+    if (criterion.report) item.append(el('p', 'context', criterion.report));
+    if (criterion.skipReason) evidence.append(el('li', '', criterion.skipReason));
     if (criterion.gap) evidence.append(el('li', '', criterion.gap));
     if (evidence.childElementCount) item.append(evidence);
     list.append(item);
@@ -1115,6 +1232,27 @@ async function details(input) {
       }, 'danger'));
     controls.append(button('Refresh details', () => details(r), 'link'));
     body.append(controls);
+    if (d.execution?.preset) {
+      const section = el('section', 'execution');
+      const plan = d.execution;
+      section.append(el('h3', '', 'Execution · ' + presetLabels[plan.preset]), el('p', 'context', planSummary(plan)));
+      textLine(section, 'Iterations', d.iterations.reviews + ' reviews · ' + d.iterations.fixes + ' fixes · ' +
+        d.iterations.browserQA + ' browser runs');
+      if (d.completedStages.length) textLine(section, 'Completed', d.completedStages.join(', '));
+      if (d.skippedStages.length) textLine(section, 'Skipped', d.skippedStages.join(', '));
+      if (plan.checks.length) textLine(section, 'Configured checks', plan.checks.join(', '));
+      for (const check of d.checks ?? [])
+        textLine(section, check.name, check.exit === 0 ? 'Passed' : check.exit == null ? check.status ?? 'Unverified' : 'Failed (exit ' + check.exit + ')');
+      for (const warning of plan.warnings) section.append(el('p', 'execution-warning', warning));
+      for (const dependency of d.dependencies ?? [])
+        if (dependency.verificationMode === 'provider') textLine(section, 'Provider dependency', dependency.description);
+      for (const finding of [d.addressedFindings, d.verifiedFindings, d.unresolvedFindings, d.deferredFindings].flat().filter(Boolean)) {
+        const status = finding.status === 'verified' ? 'independently verified' : finding.status;
+        textLine(section, finding.id + ' · ' + status, finding.file + ' — ' + (finding.rationale ?? finding.explanation));
+        if (finding.checks?.length && finding.status !== 'verified') textLine(section, 'Checks', finding.checks.join(', '));
+      }
+      body.append(section);
+    }
     workspaceSections(r, data);
     acceptanceSection(data);
     manualQASection(r, data);

@@ -1,3 +1,4 @@
+import { browserLimitReached, executionPlan } from './execution.ts';
 import { acceptanceVerification, humanChecklist } from './acceptance.ts';
 import { createHash } from 'node:crypto';
 import { work } from './git.ts';
@@ -20,6 +21,7 @@ export function controlVersion(r: Run) {
         r.pendingInput,
         r.decisions?.length,
         r.limits,
+        r.execution?.fixes, r.execution?.browserIterations, r.browserIterations, r.fixIterations, r.finalFixHead, r.fixCoverage,
         r.reason,
         r.workspace,
         r.workspaceError,
@@ -33,8 +35,34 @@ export function controlVersion(r: Run) {
 export function show(r: Run, db: Store) {
   const usage = usageReport(r, db);
   const evidence = browserQA(r);
+  const completed = db.db.prepare(`SELECT DISTINCT json_extract(payload,'$.previous') AS stage
+    FROM events WHERE ticket=? AND json_extract(payload,'$.event')='completed_stage'`).all(r.key).map(row => row.stage);
+  const plan = executionPlan(r);
+  const checks = r.head && r.checksHead === r.head ? r.checks : r.precheck?.head === r.head ? r.precheck?.results : undefined;
   return {
     ticket: r.key,
+    execution: plan,
+    completedStages: [
+      ...completed.filter(stage => stage !== 'ci' || r.p.github.workflow),
+      ...(checks?.some(c => c.exit !== null && r.p.checks.some(check => check.name === c.name && (!check.kind || check.kind === 'test'))) ? ['tests'] : []),
+      ...(r.qaAssessment && r.qaAssessment.head === r.head ? ['QA assessment'] : []),
+      ...(r.browserEvidence?.attempted ? ['browser QA'] : []),
+    ],
+    skippedStages: [
+      ...(r.execution?.skippedChecks ?? []),
+      ...(r.execution?.tests === false ? ['tests'] : []),
+      ...(r.execution?.optionalValidation === false ? ['optional validation'] : []),
+      ...(!r.p.browser || r.browserWaived || r.checksHead && !r.browserNeeded ? ['browser QA'] : []),
+      ...(!r.qaAgent ? ['QA assessment'] : []),
+      ...(!r.p.github.workflow ? ['CI'] : []),
+      ...(checks ?? []).filter(c => c.status === 'skipped').map(c => c.name),
+    ],
+    iterations: { reviews: r.rounds, fixes: r.fixIterations ?? 0, browserQA: r.browserIterations ?? 0 },
+    addressedFindings: r.findings?.filter(f => f.status === 'addressed'),
+    verifiedFindings: r.findings?.filter(f => f.status === 'verified'),
+    unresolvedFindings: r.findings?.filter(f => f.status === 'open' || f.status === 'unresolved'),
+    deferredFindings: r.findings?.filter(f => f.status === 'deferred'),
+    dependencies: r.dependencies,
     project: r.project,
     status: r.status,
     stage: r.stage,
@@ -66,11 +94,11 @@ export function show(r: Run, db: Store) {
     manualApproval: r.manualApproval,
     deferredVerification: outstandingVerification(r),
     verificationArtifacts: r.qaArtifacts?.head === r.head ? r.qaArtifacts?.directory : undefined,
-    checks: r.checks?.map(({ name, exit, status }) => ({ name, exit, status })),
+    checks: checks?.map(({ name, exit, status }) => ({ name, exit, status })),
     browserQA: evidence && { ...evidence, passed: browserQAPassed(r) },
     browserRerun: r.browserRerun,
     browserRerunError: r.browserRerunError,
-    canRerunBrowserQA: !!(r.review?.browserScenarios?.length && r.p.browser?.isolated &&
+    canRerunBrowserQA: !!(r.execution?.browserQA !== false && !browserLimitReached(r) && r.review?.browserScenarios?.length && r.p.browser?.isolated &&
       r.p.browser.flows.length && !r.p.browser.external && !['running', 'cancelled', 'completed'].includes(r.status)),
     qaAssessment: r.qaAssessment?.head === r.head ? r.qaAssessment : undefined,
     failureKind: r.failureKind,

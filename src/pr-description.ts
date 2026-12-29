@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { browserQA, browserQAPassed } from './browser-evidence.ts';
-import { acceptanceBlocker, acceptanceVerification, checksComplete, humanChecklist } from './acceptance.ts';
+import { acceptanceBlocker, acceptanceVerification, checksComplete, readyToPublish, humanChecklist } from './acceptance.ts';
 import { redact } from './redact.ts';
 import { pullNumber } from './reviews.ts';
 import type { Run } from './state.ts';
@@ -54,7 +54,7 @@ function commandLabel(argv: string[]) {
 }
 
 function nextStep(r: Run) {
-  const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
+  const reviewed = readyToPublish(r) || !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
   const evidence = browserQA(r);
   const browserPassed = browserQAPassed(r);
   const required = browserRequired(r);
@@ -81,7 +81,7 @@ function nextStep(r: Run) {
 }
 
 function progressNotes(r: Run) {
-  const reviewed = !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
+  const reviewed = readyToPublish(r) || !!r.head && (r.reviewedHead === r.head || r.approval === r.head);
   const required = browserRequired(r);
   return {
     steps: [
@@ -105,6 +105,7 @@ function handoffNotes(r: Run) {
   const checks = r.verified === head && head ? r.checks?.filter(({ exit }) => exit === 0).length ?? 0 : 0;
   const notes = [
     headIsCommit ? 'DevLoop revision `' + head + '`.' : 'Start from the current PR head.',
+    head && r.finalFixHead === head ? 'The final fixes have not had another independent review.' :
     reviewComplete ? 'Independent review completed on this revision.' : 'Independent review is pending on this revision.',
     ...(checks ? [checks + ' verification ' + (checks === 1 ? 'check passed.' : 'checks passed.')] : []),
     ...(evidence?.scenarios.length ? ['Browser QA reported ' +
@@ -208,10 +209,11 @@ function sections(r: Run, earlyDraft: boolean) {
   const ci = r.head && r.ci?.head === r.head ? r.ci : undefined;
   const ciLink = link(ci?.url);
   const report = acceptanceVerification(r);
-  const acceptance = report?.criteria.length ? list(report.criteria.map(({ id, outcome, status, gap, evidence, awaitingHuman }) => {
+  const acceptance = report?.criteria.length ? list(report.criteria.map(({ id, outcome, status, gap, evidence, awaitingHuman, skipReason, report }) => {
     const unmet = evidence.find((entry) => entry.status !== 'passed');
     return '**' + line(id) + '** · ' + status + ' — ' + line(outcome) +
-      (awaitingHuman ? ' (' + line(awaitingHuman) + ')' : status !== 'passed' && (gap || unmet?.reason) ? ' (' + line(gap ?? unmet!.reason!, 200) + ')' : '');
+      (report ? ' ' + line(report, 600) : '') +
+      (skipReason || awaitingHuman ? ' (' + line(skipReason ?? awaitingHuman!) + ')' : status !== 'passed' && (gap || unmet?.reason) ? ' (' + line(gap ?? unmet!.reason!, 200) + ')' : '');
   })) : undefined;
   put('testing', [
     environmentLine,
@@ -219,6 +221,7 @@ function sections(r: Run, earlyDraft: boolean) {
     '**Browser QA**\n\n' + browserSummary(r),
     ...(acceptance ? ['**Acceptance**\n\n' + acceptance] : []),
     '**Checks**\n\n' + (list([
+      ...(exact && r.finalFixHead === r.head ? ['Final fixes validated without a further independent review.'] : []),
       ...(r.approval === r.head && r.head ? ['Static review — ' + (r.review?.summary && r.review.summary.length <= 160 ? line(r.review.summary) : 'approved')] : []),
       ...checks.filter(({ name }) => !['Browser QA', 'Independent browser QA'].includes(name)).map((check) => {
         const status = check.exit === 0 ? 'passed' : check.exit === null ? check.status ?? 'unverified' : 'failed, exit ' + check.exit;

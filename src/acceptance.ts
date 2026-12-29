@@ -2,7 +2,7 @@ import { browserQA } from './browser-evidence.ts';
 import type { ReviewedCriterion, ReviewFinding } from './contract.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { deferredChecks, verificationId } from './decisions.ts';
-import { openBlockers } from './findings.ts';
+import { openBlockers, supportedFix, testEvidence } from './findings.ts';
 import type { Run, Store } from './state.ts';
 
 // Older reviews sometimes modeled attaching an image as its own product outcome.
@@ -67,6 +67,9 @@ export function coverageFinding(r: Run, previous: ReviewedCriterion[] = [], lega
     if (!criterion.verification.length && !criterion.gap)
       problems.add(criterion.id + ' needs an automated check or a specific verification blocker');
     for (const reference of criterion.verification) {
+      // Intentionally omitted evidence remains unverified. It cannot trigger a fix to re-enable a stage.
+      if (reference.kind === 'check' ? r.execution?.skippedChecks.includes(reference.name) : r.execution?.browserQA === false)
+        continue;
       const valid = reference.kind === 'check' ? checks.has(reference.name) : !!r.p.browser && scenarios.has(reference.name);
       if (!valid && (legacy || !unavailable(r, criterion))) problems.add(criterion.id + ' references an unavailable ' + reference.kind + ' ' + reference.name);
     }
@@ -96,7 +99,17 @@ export function acceptanceVerification(r: Run) {
     criteria: [
       ...(criteria ?? []),
       ...missing.map((criterion) => ({ ...criterion, verification: [], gap: 'Independent review has not mapped this criterion to verification.' })),
-    ].map((criterion) => {
+    ].map((original) => {
+      // Keep every required assertion from review when adding evidence from the fixed revision.
+      const current = r.head && r.finalFixHead === r.head && r.fixCoverage?.head === r.head &&
+        original.gap && criteria?.includes(original) ? r.fixCoverage : undefined;
+      const remaining = current?.unverified?.find(c => c.id === original.id);
+      const coverage = current?.criteria.filter(c => c.id === original.id);
+      const hasTest = (refs: ReviewedCriterion['verification']) => refs.some(ref =>
+        ref.kind === 'browser' || checks.some(c => c.name === ref.name && testEvidence(r, c)));
+      const criterion = remaining ? { ...original, gap: remaining.reason }
+        : coverage?.length === 1 && hasTest(coverage[0].checks)
+          ? { ...original, verification: [...original.verification, ...coverage[0].checks], gap: null } : original;
       const evidence = criterion.verification.map((reference) => {
         if (reference.kind === 'check') {
           const check = checks.find(({ name }) => name === reference.name);
@@ -121,26 +134,33 @@ export function acceptanceVerification(r: Run) {
             'No accepted browser observation on this revision.',
         };
       });
+      const passed = evidence.length > 0 && evidence.every(entry => entry.status === 'passed');
+      const gap = criterion.gap ?? (passed && !hasTest(criterion.verification)
+        ? 'A passing test or observed browser scenario is required.' : null);
       const status = evidence.some((entry) => entry.status === 'failed') ? 'failed' as const :
-        !criterion.gap && evidence.length > 0 && evidence.every((entry) => entry.status === 'passed') ? 'passed' as const : 'unverified' as const;
-      const waived = !!r.browserWaived && status === 'unverified' && !criterion.gap &&
-        evidence.some(({ kind }) => kind === 'browser') &&
-        evidence.every((entry) => entry.kind === 'browser' ? entry.status !== 'failed' : entry.status === 'passed');
+        !gap && passed ? 'passed' as const : 'unverified' as const;
+      const skipped = status === 'unverified' && !gap && evidence.length > 0 &&
+        evidence.every(entry => entry.status === 'passed' || (entry.kind === 'browser'
+          ? r.browserWaived || r.execution?.browserQA === false
+          : r.execution?.skippedOptional?.includes(entry.name)));
       const deferred = status === 'unverified' && !r.verificationDeferral?.humanReported && r.head && r.verificationDeferral?.head === r.head &&
         r.verificationDeferral.criteria.includes(criterion.id) && unavailable(r, criterion);
       const reported = status === 'unverified' && r.verificationDeferral?.humanReported &&
         r.verificationDeferral.head === r.head && r.verificationDeferral.criteria.includes(criterion.id) &&
         evidence.every(e => e.status === 'passed') && reportedGaps(r).includes(criterion.id);
       const awaitingHuman = reported ? 'Developer confirmed the prerequisite. Devloop did not verify it automatically. ' + criterion.gap :
-        waived ? 'Browser QA was skipped. Verify this criterion manually.' :
+        skipped && r.browserWaived && r.execution?.browserQA !== false ? 'Browser QA was skipped. Verify this criterion manually.' :
         deferred ? 'Deferred to manual QA. ' + criterion.gap : undefined;
-      return { ...criterion, reported, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
+      const skipReason = skipped ? (evidence.some(e => e.kind === 'browser' && e.status !== 'passed')
+        ? 'Browser QA was skipped.' : 'Optional validation was skipped.') : undefined;
+      const report = status === 'passed' && !remaining && coverage?.length === 1 ? coverage[0].report : undefined;
+      return { ...criterion, gap, report, reported, skipReason, status: awaitingHuman ? 'unverified' as const : status, evidence, awaitingHuman };
     }),
   };
 }
 
 export function acceptanceBlocker(r: Run) {
-  const incomplete = acceptanceVerification(r)?.criteria.filter(({ status, awaitingHuman }) => status !== 'passed' && !awaitingHuman);
+  const incomplete = acceptanceVerification(r)?.criteria.filter(({ status, awaitingHuman, skipReason }) => status !== 'passed' && !awaitingHuman && !skipReason);
   if (incomplete?.length)
     return 'Acceptance verification is incomplete on this revision. ' + incomplete.map(({ id, status, gap, evidence }) =>
       id + ' (' + status + ') — ' + (gap ?? evidence.find((entry) => entry.status !== 'passed')?.reason ?? 'No automated verification is mapped.'),
@@ -200,6 +220,18 @@ export function deferVerification(r: Run, db: Store, revision: string) {
   r.approval = r.reviewedHead = revision;
   delete r.verified;
   r.stage = 'checks';
+}
+
+// A validated final fix may advance without granting independent approval to a new SHA.
+export function readyToPublish(r: Run) {
+  if (!r.head || !checksComplete(r)) return false;
+  if (r.approval === r.head) return true;
+  return r.finalFixHead === r.head && r.checksHead === r.head && !r.pendingReviews &&
+    !openBlockers(r).length &&
+    !r.findings?.some(f => f.status === 'addressed' && f.kind === 'blocking' && !supportedFix(r, f)) &&
+    (r.finalChecks?.length
+      ? r.finalChecks.every(name => r.checks?.some(c => c.name === name && c.exit === 0 && !c.status))
+      : !!r.findings?.some(f => f.status === 'addressed' && f.fixHead === r.head));
 }
 
 export function checksComplete(r: Run) {

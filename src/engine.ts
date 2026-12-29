@@ -1,5 +1,6 @@
+import { browserLimitReached, missingCoverage, prepareCheckRepair } from './execution.ts';
 import type { actions } from './actions.ts';
-import { acceptanceBlocker, checksComplete, coverageFinding, retainHumanReports } from './acceptance.ts';
+import { acceptanceBlocker, readyToPublish, checksComplete, coverageFinding, retainHumanReports } from './acceptance.ts';
 import { BudgetPause, checkUsage, reconcile, threshold } from './usage.ts';
 import { awaitInput } from './human.ts';
 import { Human, Unresolved, Infrastructure, OrchestrationError, type Dependency, type HumanQuestion, type Review } from './contract.ts';
@@ -8,7 +9,7 @@ import {
   registerDependencies, repeatedDependency, repeatedDecisionError, reportsDeferredVerification,
 } from './decisions.ts';
 import { Store, type Stage, type Run, type Check } from './state.ts';
-import { blockerFeedback, countAttempts, exhausted, omittedBlockers, openBlockers, reconcile as reconcileFindings } from './findings.ts';
+import { blockerFeedback, canConfirmTests, recordFixes, validateFixes, countAttempts, exhausted, omittedBlockers, openBlockers, reconcile as reconcileFindings } from './findings.ts';
 import { turnKind } from './metrics.ts';
 import { setTimeout as wait } from 'node:timers/promises';
 type Actions = ReturnType<typeof actions>;
@@ -72,6 +73,21 @@ function reviewPrerequisites(review: Review) {
   return review.findings.filter((finding) => finding.kind === 'dependency')
     .map((finding) => finding.prerequisite ?? finding.explanation);
 }
+function isFinalFix(r: Run) {
+  return r.rounds === r.limits.reviews && !r.pendingReviews &&
+    ((r.fixKind === 'review' && openBlockers(r).length > 0) || (r.fixKind === 'check' && !!r.finalChecks?.length));
+}
+
+// A failed test is a check repair, not a new attempt at every finding from the review.
+function repairFinalChecks(r: Run, failed: Check[], gaps?: string[]) {
+  if (!failed.length || !r.execution || r.pendingReviews || r.verificationDeferral || r.revalidateHead === r.head ||
+      (r.checkFixes ?? 0) >= (r.limits.checkFixes ?? 3) || browserLimitReached(r) ||
+      (r.execution.fixes != null && (r.fixIterations ?? 0) >= r.execution.fixes)) return;
+  r.checkFixes = (r.checkFixes ?? 0) + 1;
+  const reason = gaps ? 'Add missing assertions for these requirements: ' + JSON.stringify(gaps)
+    : 'Failed checks: ' + JSON.stringify(failed);
+  return fix(r, prepareCheckRepair(r, failed.map(c => c.name), reason), 'check');
+}
 function applyReview(r: Run): Stage {
   const verdict = r.review!;
   reconcileFindings(r, verdict, r.rounds); // No-op when this round was already folded in.
@@ -80,6 +96,8 @@ function applyReview(r: Run): Stage {
   const omitted = omittedBlockers(r);
   if (omitted.length) {
     // The reviewer failed to verify, which is not evidence the implementer failed: ask again, once, then a human.
+    if (r.execution?.boundedReview || r.rounds >= r.limits.reviews)
+      throw new Unresolved('Review omitted open findings: ' + omitted.map(f => f.id).join(', '));
     if ((r.verificationRetries ?? 0) >= VERIFICATION_RETRIES)
       throw new Human('The reviewer gave no disposition for ' + omitted.map(({ id, file }) => id + ' (' + file + ')').join(', ') +
         ' after a focused retry. Resolve it by hand, or answer with direction to review again.');
@@ -91,18 +109,24 @@ function applyReview(r: Run): Stage {
   const blockers = openBlockers(r);
   if (blockers.length) {
     const stuck = exhausted(r, r.limits.findingAttempts ?? 2);
+    for (const finding of stuck) finding.status = 'unresolved';
     if (stuck.length)
       throw new Unresolved('Remediation did not resolve ' + stuck.map(({ id, file }) => id + ' (' + file + ')').join(', ') +
         '. Give the implementer direction or resolve it by hand.');
-    // A remediation that cannot be re-reviewed only spends tokens, so stop here with the blockers visible.
-    if (r.rounds >= r.limits.reviews) throw new BudgetPause(r, 'reviews', r.rounds, r.limits.reviews);
-    countAttempts(blockers);
+    if (r.rounds === r.limits.reviews && requestDependencyDecision(r, dependencies)) return 'review';
     return fix(r, blockerFeedback(blockers), 'review');
   }
   if (requestDependencyDecision(r, dependencies))
     return 'review';
-  r.approval = r.head;
+  if (r.execution?.preset === 'high-assurance' && r.rounds === 1 && r.limits.reviews > 1)
+    return 'review';
+  delete r.finalFixHead;
+  delete r.finalChecks;
+  delete r.coverageRepair;
   r.reviewedHead = r.head;
+  if (r.execution && !r.p.checks.length && !r.p.browser)
+    throw new Human('No verification commands enabled. Review the draft manually.');
+  r.approval = r.head;
   return 'checks';
 }
 async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
@@ -118,6 +142,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       const prior = r.head;
       await a.snapshot();
       if (r.head && r.head === prior && prior !== r.base) {
+        for (const finding of openBlockers(r)) finding.status = 'unresolved';
         if (reportsDeferredVerification(r, r.summary?.dependencies ?? []) ||
           (r.summary?.humanInput && isDeferredQuestion(r, r.summary.humanInput))) {
           r.stage = 'implement';
@@ -137,10 +162,18 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         });
         return 'implement';
       }
+      if (isFinalFix(r)) r.finalFixHead = r.head;
+      if (r.fixKind === 'review' || r.finalChecks?.length) recordFixes(r);
       return 'draft';
     }
     case 'draft':
       r.pr = await a.draft();
+      if (r.finalFixHead && r.finalFixHead === r.head && !r.p.checks.length && !r.p.browser) {
+        validateFixes(r);
+        throw new Unresolved('No validation enabled for the final fix.');
+      }
+      if (r.execution && !r.p.checks.some(c => c.beforeReview !== false))
+        return r.finalFixHead === r.head ? 'checks' : 'review';
       return 'precheck';
     case 'precheck': {
       // Deterministic failures are fixed before a reviewer spends tokens rediscovering them.
@@ -149,8 +182,14 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       db.save(r, 'precheck', { base: r.base, head: r.head, results });
       const failed = results.filter((c) => c.exit !== null && c.exit !== 0);
       if (!failed.length) {
-        r.checkFixes = 0;
-        return 'review';
+        if (!r.finalChecks?.length) r.checkFixes = 0;
+        return r.finalFixHead === r.head ? 'checks' : 'review';
+      }
+      if (r.finalFixHead === r.head) {
+        const next = repairFinalChecks(r, failed);
+        if (next) return next;
+        validateFixes(r);
+        throw new Unresolved('Final fix failed validation: ' + failed.map(c => c.name).join(', '));
       }
       const limit = r.limits.checkFixes ?? 3;
       if ((r.checkFixes ?? 0) >= limit) {
@@ -189,7 +228,13 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         ))) return afterImplementation(r);
       }
       const retry = r.stage === 'review' && !!r.verificationRetry;
-      if (!retry) threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
+      const finalFix = r.stage === 'implement' && isFinalFix(r);
+      if (!retry && !finalFix) threshold(r, db, 'reviews', r.rounds, r.limits.reviews, true);
+      const fixing = r.stage === 'implement' && r.remediating && !r.implementationAttempt;
+      if (fixing && r.execution?.fixes != null && (r.fixIterations ?? 0) >= r.execution.fixes) {
+        for (const finding of openBlockers(r)) finding.status = 'unresolved';
+        throw new Unresolved('Fix limit reached (' + r.execution.fixes + '). Inspect the remaining findings and failures.');
+      }
       threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
       try {
         if (r.stage === 'implement') await a.checkImplementationRunner();
@@ -198,6 +243,10 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         throw new Infrastructure(
           r.stage + ' runner check failed: ' + (e as Error).message,
         );
+      }
+      if (fixing) {
+        r.fixIterations = (r.fixIterations ?? 0) + 1;
+        if (r.fixKind === 'review') countAttempts(openBlockers(r));
       }
       r.turns++;
       if (r.stage === 'review') {
@@ -216,6 +265,10 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         r.approval = undefined;
         r.verified = undefined;
         delete r.verificationDeferral;
+        delete r.finalFixHead;
+        delete r.revalidateHead;
+        delete r.fixCoverage;
+        if (r.summary) delete r.summary.findingUpdates;
         await a.implement();
         db.save(r, 'implementation_result', {
           base: r.base,
@@ -228,7 +281,13 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return finalizeReview(r, db, history.at(-1));
     }
     case 'checks': {
-      if (!r.head || r.approval !== r.head)
+      const finalFix = !!r.head && r.finalFixHead === r.head;
+      if (finalFix && r.rounds < r.limits.reviews) {
+        delete r.finalFixHead;
+        delete r.finalChecks;
+        return 'review';
+      }
+      if (!r.head || (!finalFix && r.approval !== r.head))
         throw new Human('Review approval is stale');
       const saved = db.stageResult<{ results: Check[]; decisionCount?: number }>(
         r, 'checks',
@@ -242,7 +301,8 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         r.checksHead = r.head;
       }
       else {
-        r.checks = await a.checks(r.precheck?.head === r.head ? r.precheck?.results : undefined);
+        const reuse = r.execution?.preset !== 'high-assurance' && r.precheck?.head === r.head;
+        r.checks = await a.checks(reuse ? r.precheck?.results : undefined);
         r.checksHead = r.head;
         db.save(r, 'checks', {
           base: r.base,
@@ -253,8 +313,59 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       }
       retainHumanReports(r);
       const failed = r.checks.filter((c) => c.exit !== null && c.exit !== 0);
+      if (failed.length && r.rounds === r.limits.reviews && !r.checks.some(c => c.status === 'blocked')) {
+        const next = repairFinalChecks(r, failed);
+        if (next) return next;
+      }
+      if (finalFix) {
+        const revalidate = r.revalidateHead === r.head;
+        const problems = r.checks.filter(c => c.exit !== 0 &&
+          !(c.status === 'skipped' && c.output === 'No changed files of this type.'));
+        if (problems.length) {
+          delete r.revalidateHead;
+          validateFixes(r);
+          throw new Unresolved('Final fix failed validation or could not run: ' + problems.map(c => c.name).join(', '));
+        }
+        const missing = r.finalChecks?.filter(name => !r.checks?.some(c => c.name === name && c.exit === 0 && !c.status));
+        if (missing?.length) {
+          validateFixes(r);
+          throw new Unresolved('Previously failing checks did not pass: ' + missing.join(', '));
+        }
+        const blockers = openBlockers(r);
+        const confirmTests = r.fixCoverage?.head !== r.head && canConfirmTests(r, blockers);
+        const needsCoverage = !blockers.length && r.fixCoverage?.head !== r.head &&
+          r.review?.acceptanceCriteria?.some(c => c.gap && !c.publishedScreenshot);
+        if ((revalidate || confirmTests || needsCoverage) && r.checks.some(c => c.exit === 0 && !c.status)) {
+          threshold(r, db, 'agentTurns', r.turns, r.limits.agentTurns, true);
+          delete r.revalidateHead;
+          r.fixCoverage = { head: r.head, criteria: [] };
+          db.save(r, 'reserve_agent_turn', { turn: ++r.turns, head: r.head, role: 'fix-evidence' });
+          const evidence = await a.collectFixEvidence();
+          if (revalidate || confirmTests) recordFixes(r, evidence.findingUpdates);
+          r.fixCoverage = { head: r.head, criteria: evidence.coverage, unverified: evidence.unverified };
+          db.save(r, 'fix_evidence', { head: r.head, ...evidence });
+        }
+        const unresolved = validateFixes(r);
+        if (!revalidate && needsCoverage && !r.coverageRepair) {
+          const gaps = missingCoverage(r);
+          if (gaps.length) {
+            const next = repairFinalChecks(r, r.checks.filter(c => c.exit === 0), gaps);
+            if (next) {
+              r.coverageRepair = true;
+              return next;
+            }
+          }
+        }
+        if (unresolved.length)
+          throw new Unresolved('Missing fix evidence or passing validation for ' + unresolved.map(f => f.id).join(', ') + '.');
+      }
+      if (browserLimitReached(r) &&
+          failed.some(c => ['Browser QA', 'Independent browser QA', 'Browser evidence assessment'].includes(c.name)))
+        throw new Unresolved('Browser QA failed at the configured iteration limit. Inspect the browser evidence.');
       if (failed.length && r.verificationDeferral?.head === r.head)
         throw new Human('Configured checks failed. Fix them before manual QA: ' + failed.map(c => c.name).join(', '));
+      if (failed.length && r.rounds >= r.limits.reviews)
+        throw new Unresolved('Required validation failed: ' + failed.map(c => c.name).join(', '));
       if (failed.length) return fix(r, JSON.stringify(failed), 'check');
       const blocked = r.checks.find(c => c.status === 'blocked' && c.name !== 'Browser QA');
       if (blocked && r.verificationDeferral?.head === r.head)
@@ -265,6 +376,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
         throw new Infrastructure('Browser QA is unverified for this revision. Retry verification after resolving the browser blocker.');
       if (!r.checks.some(({ exit }) => exit !== null))
         throw new Human('No verification commands completed');
+      r.checkFixes = 0;
       if (r.verificationDeferral && r.verificationDeferral.head === r.head) {
         r.verificationDeferral.checksCompleted = true;
         if (!checksComplete(r)) throw new Infrastructure('Configured checks remain incomplete. Resolve them before manual QA.');
@@ -272,16 +384,17 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return 'publish';
     }
     case 'publish':
-      if (!r.head || !checksComplete(r) || r.head !== r.approval)
+      if (!readyToPublish(r))
         throw new Human('Missing revision-bound evidence');
       r.pr = await a.publish();
       // Commits pushed to the branch outside Devloop are adopted without review or tests, so review them first.
-      if (!checksComplete(r) || r.head !== r.approval) return 'review';
+      if (!readyToPublish(r)) return 'review';
       return 'ci';
     case 'ci': {
       const failure = await a.ci();
       if (failure && r.verificationDeferral && r.verificationDeferral.head === r.head)
         throw new Human('CI failed on the deferred revision. Resolve the failure before manual QA.');
+      if (failure && r.rounds >= r.limits.reviews) throw new Unresolved('Required CI failed: ' + failure);
       if (failure) return fix(r, failure, 'ci');
       return 'teardown';
     }
@@ -290,7 +403,7 @@ async function step(r: Run, a: Actions, db: Store): Promise<Stage> {
       return r.pr ? 'handoff' : 'publish';
     case 'handoff': {
       // A run stopped here by an adopted, unreviewed head resumes through review instead of blocking again.
-      if (r.head && (r.head !== r.approval || !checksComplete(r))) return 'review';
+      if (r.head && !readyToPublish(r)) return 'review';
       const hold = (r.p.manualQA ?? !!r.p.development) && r.manualApproval !== r.head;
       await a.handoff(hold);
       if (hold) {

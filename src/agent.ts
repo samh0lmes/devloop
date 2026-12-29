@@ -8,7 +8,7 @@ import { command } from './proc.ts';
 
 export type Provider = 'codex' | 'claude';
 export type Usage = { input_tokens: number; cached_input_tokens: number; output_tokens: number };
-export const linearReadTools = ['get_issue', 'list_comments', 'get_team', 'list_teams', 'get_document'];
+export const linearReadTools = ['get_issue', 'list_comments', 'get_team', 'list_teams', 'get_document', 'RetrieveEntities', 'DescribeEntityTypes'];
 type Events = {
   onSession?: (id: string) => void;
   usage?: (usage: Usage, response?: string, model?: string) => void;
@@ -138,6 +138,8 @@ export async function codexArgs(r: AgentRequest, schema: string) {
         return ['-c', 'mcp_servers.' + name + '={ ' + endpoint + ', enabled = false }'];
       }),
     ...(r.linearMcp ? [
+      // Only the configured server supplies verifiable Linear tool receipts.
+      '-c', 'features.apps=false',
       '-c', 'mcp_servers.' + r.linearMcp + '.enabled_tools=' + JSON.stringify(linearReadTools),
     ] : []),
   ];
@@ -200,7 +202,7 @@ export async function runAgent(r: AgentRequest) {
             const item = e.item;
             if (item?.type === 'agent_message') output = item.text;
             if (item?.type === 'mcp_tool_call' && item.server === r.linearMcp &&
-              item.status === 'completed' && !item.error)
+              item.status === 'completed' && !item.error && !item.result?.is_error && !item.result?.isError)
               saveToolResult(item.tool, item.result?.structured_content ?? item.result?.content);
           }
           if (e.type === 'turn.completed') {

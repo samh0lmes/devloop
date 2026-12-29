@@ -49,5 +49,5 @@ test('Claude intake uses only the configured Linear endpoint and approved read p
   const args = claudeArgs({...request('review'),role:'ticket',linearMcp:'linear'},'{}');
   assert.ok(args.includes('--strict-mcp-config'));
   assert.equal(args[args.indexOf('--tools')+1],'');
-  assert.deepEqual(args[args.indexOf('--allowedTools')+1].split(','),['get_issue','list_comments','get_team','list_teams','get_document'].map(name=>'mcp__linear__'+name));
+  assert.deepEqual(args[args.indexOf('--allowedTools')+1].split(','),['get_issue','list_comments','get_team','list_teams','get_document','RetrieveEntities','DescribeEntityTypes'].map(name=>'mcp__linear__'+name));
 });

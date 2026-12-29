@@ -1,3 +1,4 @@
+import { resolveExecution } from '../src/execution.ts';
 import { repeatedDependency } from '../src/decisions.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -397,6 +398,11 @@ test('dashboard summarizes saved review findings against the current revision', 
       ],
       humanQA: [],
     };
+    r.execution = resolveExecution(r.p, {}, r.limits.reviews);
+    r.findings = (['addressed', 'verified', 'unresolved'] as const).map((status, i) => ({
+      ...finding('blocking', 'Reported issue ' + i), id: 'F' + (i + 1), status,
+      firstRound: 1, lastRound: 3, seen: 1, attempts: 1, rationale: 'Evidence ' + i,
+    }));
     f.db.save(r, 'review', { head: r.head, base: r.base, round: r.rounds, result });
     delete r.pendingInput;
     r.stage = 'implement';
@@ -434,6 +440,8 @@ test('dashboard summarizes saved review findings against the current revision', 
         });
         await page.getByRole('button', { name: 'Budgets & details' }).click();
         const panel = page.getByRole('dialog');
+        for (const label of ['F1 · addressed', 'F2 · independently verified', 'F3 · unresolved'])
+          await panel.getByText(label, { exact: true }).waitFor();
         for (const label of ['Blocker', 'Cleanup', 'Dependency'])
           await panel.getByText(label, { exact: true }).waitFor();
         await panel.getByText('Loaned exhibits are counted twice.', { exact: true }).waitFor();
@@ -679,6 +687,142 @@ test('a repeated verification dependency gets separate revision-bound answers be
     assert.equal(saved.verified, undefined);
     assert.equal(saved.turns, r.turns);
   } finally {
+    await f.close();
+  }
+});
+
+test('dashboard resolves project presets and rejects invalid workflow overrides before launching', async () => {
+  const f = await fixture();
+  try {
+    const file = join(f.root, 'config.json');
+    const cfg = JSON.parse(readFileSync(file, 'utf8'));
+    cfg.projects.demo.execution = { preset: 'high-assurance', fixes: 3 };
+    delete cfg.projects.demo.browser;
+    writeFileSync(file, JSON.stringify(cfg));
+    const project = (await (await fetch(f.url + '/api/runs')).json()).projects[0];
+    assert.equal(project.preset, 'high-assurance');
+    assert.equal(project.presets.lightweight.fixes, 3);
+    assert.equal(project.presets['high-assurance'].browserQA, false);
+    const start = { action: 'run', project: 'demo', ticket: 'DEMO-600' };
+    for (const execution of [{ reviews: 0 }, { preset: 'invalid' }, { browserIterations: -1 }, { tests: 'false' }])
+      assert.equal((await f.post({ ...start, execution })).status, 400);
+    assert.ok(!f.db.load(start.ticket));
+  } finally {
+    await f.close();
+  }
+});
+
+test('new run previews and submits the same overrides as the copied command and shows saved execution details',
+  { skip: !process.env.DEVLOOP_TEST_CHROMIUM }, async () => {
+    const f = await fixture();
+    const browser = await chromium.launch({ executablePath: process.env.DEVLOOP_TEST_CHROMIUM });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(7500);
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.goto(f.url);
+      await page.getByRole('button', { name: /New run/ }).click();
+      const preset = page.getByLabel('Execution preset');
+      assert.equal(await preset.inputValue(), 'standard');
+      await preset.selectOption('lightweight');
+      const plan = page.locator('.execution');
+      assert.match(await plan.innerText(), /1 review max.*Browser QA off.*Relevant tests/);
+      assert.ok(await page.getByLabel('Browser QA provider').isHidden());
+      await page.getByText('Workflow overrides').click();
+      const qa = page.getByLabel('Browser QA', { exact: true });
+      await qa.selectOption('true');
+      assert.ok(await page.getByLabel('Browser QA provider').isVisible());
+      await page.getByLabel('Maximum browser iterations').fill('2');
+      await page.getByLabel('Maximum fix iterations').fill('0');
+      await page.getByLabel('Maximum review rounds').fill('2');
+      await page.getByLabel('Test scope').selectOption('all');
+      await page.getByLabel('Automated tests').selectOption('false');
+      assert.ok(await page.getByLabel('Test scope').isDisabled());
+      await page.getByLabel('Optional validation').selectOption('false');
+      await preset.selectOption('high-assurance');
+      assert.match(await plan.innerText(), /2 reviews max.*0 fixes max.*Tests off/);
+      await page.getByRole('button', { name: 'Reset overrides' }).click();
+      assert.match(await plan.innerText(), /5 reviews max.*5 fixes max.*All tests/);
+      await preset.selectOption('lightweight');
+      await page.getByLabel('Maximum fix iterations').fill('0');
+      await page.getByLabel('Optional validation').selectOption('false');
+      await page.getByLabel('Linear ticket').fill('DEMO-610');
+      await page.getByRole('button', { name: 'Copy run command' }).click();
+      await page.getByText('Run command copied.').waitFor();
+      const command = await page.evaluate(() => navigator.clipboard.readText());
+      assert.match(command, /--preset lightweight --max-fixes 0 --no-optional-validation/);
+      assert.doesNotMatch(command, /--limit reviews|--qa-provider/);
+      // The fixture has no repository. The real CLI stops at preflight.
+      await page.getByRole('button', { name: 'Start run' }).click();
+      await page.getByText('DEMO-610', { exact: true }).first().click();
+      await page.getByRole('heading', { name: 'Execution · Lightweight' }).waitFor();
+      assert.match(await plan.innerText(), /0 fixes max/);
+      assert.match(await plan.innerText(), /Skipped.*browser QA/);
+      assert.match(await plan.innerText(), /0 browser runs/);
+      assert.equal(f.db.load('DEMO-610')?.execution?.optionalValidation, false);
+    } finally {
+      await browser.close();
+      await f.close();
+    }
+  });
+
+test('dashboard offers revision-bound revalidation and one explicit extra fix only on eligible blocks', async () => {
+  const f = await fixture();
+  const browser = process.env.DEVLOOP_TEST_CHROMIUM && await chromium.launch({ executablePath: process.env.DEVLOOP_TEST_CHROMIUM });
+  try {
+    const { r } = f;
+    delete r.pendingInput;
+    r.execution = resolveExecution(r.p, { preset: 'lightweight', fixes: 1 }, 1);
+    r.limits.reviews = r.rounds = r.fixIterations = 1;
+    r.status = 'blocked';
+    r.failureKind = 'implementation';
+    r.remediating = r.inflight = true;
+    r.findings = [{ kind: 'blocking', severity: 'high', file: 'a', line: 2, explanation: 'bug',
+      remediation: 'fix', id: 'F1', status: 'unresolved', rationale: 'Missing navigation assertion', firstRound: 1, lastRound: 1, seen: 1, attempts: 1 }];
+    for (const mode of ['implement', 'checks', 'both'] as const) {
+      const stage = mode === 'both' ? 'checks' : mode;
+      if (mode === 'both') {
+        r.limits.findingAttempts = 1;
+        r.checksHead = r.head;
+        r.checks = [{ name: 'Unit tests', exit: 1, output: 'Failed' }];
+      }
+      r.stage = stage;
+      if (stage === 'checks') r.finalFixHead = r.head;
+      f.db.save(r, 'blocked');
+      const row = (await f.list()).find((x: {ticket: string}) => x.ticket === r.key);
+      const extend = mode !== 'checks';
+      assert.equal(row.continuation?.remaining, extend ? 4 : undefined);
+      if (extend) assert.equal((await f.post({ project: r.project, ticket: r.key, version: row.version,
+        action: 'continue-to-handoff' })).ok, false);
+      if (mode === 'both') {
+        assert.equal(row.recovery.attempts, 1);
+        assert.equal((await f.post({ project: r.project, ticket: r.key, version: row.version,
+          action: 'extend-fixes' })).ok, false);
+      }
+      assert.equal(row.recovery.action, extend ? 'extend-fixes' : 'revalidate-fixes');
+      assert.equal((await f.post({ project: r.project, ticket: r.key, version: row.version,
+        action: extend ? 'revalidate-fixes' : 'extend-fixes' })).ok, false);
+      if (browser) {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+        await page.route('**/api/control', route => route.fulfill({ json: { message: 'Queued' } }));
+        await page.goto(f.url);
+        if (extend) await page.getByText('Review and finding details', { exact: true }).click();
+        await page.locator('.review-findings').getByText('Missing navigation assertion').first().waitFor({ timeout: 4000 });
+        if (extend) {
+          const continuation = page.waitForRequest('**/api/control');
+          await page.getByRole('button', { name: 'Continue to handoff' }).click();
+          assert.deepEqual((await continuation).postDataJSON(), { action: 'continue-to-handoff', project: r.project,
+            ticket: r.key, version: row.version, confirmed: true });
+          await page.getByText('Queued', { exact: true }).waitFor();
+        }
+        const request = page.waitForRequest('**/api/control');
+        await page.getByRole('button', { name: mode === 'both' ? 'Raise both limits & resume' : extend ? 'Allow one more fix & resume' : 'Revalidate fixes', exact: true }).click();
+        assert.deepEqual((await request).postDataJSON(), { action: row.recovery.action, project: r.project, ticket: r.key, version: row.version, ...(mode === 'both' && { confirmed: true }) });
+        await page.close();
+      }
+    }
+  } finally {
+    if (browser) await browser.close();
     await f.close();
   }
 });

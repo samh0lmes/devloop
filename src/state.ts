@@ -70,6 +70,15 @@ export interface Run {
   key: string;
   project: string;
   p: Project;
+  execution?: import('./execution.ts').Execution;
+  fixIterations?: number;
+  browserIterations?: number;
+  finalFixHead?: string;
+  finalChecks?: string[];
+  coverageRepair?: boolean;
+  revalidateHead?: string;
+  fixCoverage?: { head: string; criteria: import('./contract.ts').FixEvidence['coverage']; unverified?: import('./contract.ts').FixEvidence['unverified'] };
+  browserRisk?: boolean;
   limits: Limits;
   models: StageModels;
   stage: Stage;
@@ -224,6 +233,15 @@ export function withoutCredentials<T extends { p?: Project }>(r: T): T {
   const { defaults: _removed, ...rest } = login;
   return { ...r, p: { ...r.p!, browser: { ...r.p!.browser!, external: { ...r.p!.browser!.external!, login: rest } } } };
 }
+function readRun(data: unknown) {
+  const run = JSON.parse(String(data)) as Run;
+  // Older runs called independently verified findings "resolved".
+  for (const finding of run.findings ?? [])
+    if (String(finding.status) === 'resolved') finding.status = 'verified';
+  protectProject(run.p);
+  return run;
+}
+
 export class Store {
   db: DatabaseSync;
   path: string;
@@ -285,19 +303,13 @@ export class Store {
       .prepare('SELECT data FROM runs WHERE ticket=?')
       .get(key);
     if (!row) return;
-    const run = JSON.parse(String(row.data)) as Run;
-    protectProject(run.p);
-    return run;
+    return readRun(row.data);
   }
   all(): Run[] {
     return this.db
       .prepare('SELECT data FROM runs')
       .all()
-      .map((r) => {
-        const run = JSON.parse(String(r.data)) as Run;
-        protectProject(run.p);
-        return run;
-      });
+      .map(r => readRun(r.data));
   }
   pauseRequested(key: string) {
     return (
