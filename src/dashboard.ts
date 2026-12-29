@@ -27,7 +27,7 @@ import {
   ticketKey,
 } from './config.ts';
 import { Store, type Run } from './state.ts';
-import { deferrableCriteria } from './acceptance.ts';
+import { deferrableCriteria, manualCoverageCriteria } from './acceptance.ts';
 import { controlVersion, show } from './status.ts';
 import { privateJSON, protectProject } from './redact.ts';
 import { feedbackImageType } from './feedback-image.ts';
@@ -90,6 +90,10 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   if (r.status === 'paused' && r.reviewAfterSetup) return {
     title: 'Ready for independent review',
     detail: 'Continue to check this revision and update the draft PR.',
+  };
+  if (manualCoverageCriteria(r).length) return {
+    title: 'Manual QA is the next step',
+    detail: 'Automated tests passed. Review the remaining criteria in the app before marking the draft ready.',
   };
   const continuation = continuationPlan(r);
   if (continuation) return {
@@ -197,6 +201,7 @@ function summary(r: Run, db: Store) {
     continuation: continuationPlan(r),
     resumeAdvice: resumeAdvice(r, review),
     verificationQuestions: verificationQuestions(r),
+    manualQAContinuation: manualCoverageCriteria(r).length > 0,
     deferrable: deferrableCriteria(r, db),
     rounds: r.rounds,
     latestReview: review && {

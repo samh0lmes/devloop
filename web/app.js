@@ -92,6 +92,9 @@ function resumeGuidance(r, stop) {
   return box;
 }
 function nextRunAction(r) {
+  if (r.manualQAContinuation) return {
+    label: 'Continue to manual QA', action: 'defer-verification', extra: { confirmed: true },
+  };
   if (r.continuation) return {
     label: r.continuation.gaps.length ? 'Add tests and continue' : 'Continue fixing',
     action: 'continue-to-handoff',
@@ -430,7 +433,7 @@ function buildCard(r) {
     const guidance = resumeGuidance(r, stop);
     const prompt = guidance ?? el('div', 'resume-advice');
     const recovery = r.recovery;
-    if (q || (!recovery && pauseMessage)) {
+    if (q || (!recovery && !r.manualQAContinuation && pauseMessage)) {
       prompt.append(el('p', 'question', q?.question || pauseMessage));
     }
     if (r.budgetResume) {
@@ -441,7 +444,7 @@ function buildCard(r) {
     d.append(prompt);
     const history = el('details');
     history.append(el('summary', '', q ? 'Decision details' : 'Review and finding details'));
-    if (recovery && r.reason) history.append(el('p', 'context', r.reason));
+    if ((recovery || r.manualQAContinuation) && r.reason) history.append(el('p', 'context', r.reason));
     if (plan?.gaps.length) {
       const list = el('ul', 'context');
       for (const outcome of plan.gaps) list.append(el('li', '', outcome));
@@ -1227,7 +1230,7 @@ async function details(input) {
       ),
     );
     body.append(line);
-    if (d.reason) textLine(body, '', d.reason);
+    if (d.reason && !r.manualQAContinuation) textLine(body, '', d.reason);
     const guidance = resumeGuidance(r, stoppedBudget(r));
     if (guidance) body.append(guidance);
     const controls = el('div', 'actions');
@@ -1239,7 +1242,7 @@ async function details(input) {
       const next = nextRunAction(r);
       controls.prepend(button(next.label, () => control(r, next.action, next.extra, true), 'primary'));
     }
-    if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && /browser/i.test(r.reason ?? '') && !r.browserWaived)
+    if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && /browser/i.test(r.reason ?? '') && d.execution?.browserQA)
       controls.append(button('Skip browser QA', () => {
         if (confirm('Finish ' + r.ticket + ' without browser QA? The PR will say browser QA was skipped. Then retry the current stage.'))
           control(r, 'skip-browser-qa', {}, true);
@@ -1266,6 +1269,11 @@ async function details(input) {
       }, 'danger'));
     controls.append(button('Refresh details', () => details(r), 'link'));
     body.append(controls);
+    if (r.manualQAContinuation && d.reason) {
+      const notes = el('details');
+      notes.append(el('summary', '', 'Verification details'), el('p', 'context', d.reason));
+      body.append(notes);
+    }
     if (d.execution?.preset) {
       const section = el('section', 'execution');
       const plan = d.execution;

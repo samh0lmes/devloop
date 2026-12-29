@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { configSchema, example, resolveModels } from '../src/config.ts';
 import { Store, newRun, type Check } from '../src/state.ts';
 import type { Run } from '../src/state.ts';
-import { readyToPublish } from '../src/acceptance.ts';
+import { deferVerification, humanChecklist, manualCoverageCriteria, readyToPublish } from '../src/acceptance.ts';
 import { execute } from '../src/engine.ts';
 import type { Review } from '../src/contract.ts';
 import { reconcile } from '../src/findings.ts';
@@ -623,6 +623,44 @@ test('a blocked implementation can authorize exactly one extra fix on the existi
   await f.run();
   assert.equal(f.r.status, 'done', f.r.reason);
   assert.deepEqual([f.r.branch, f.r.pr, f.r.fixIterations, f.r.rounds], [branch, pr, 1, 2]);
+});
+
+test('a browser-disabled final fix hands remaining observations to manual QA on the same draft', async t => {
+  const f = fixture(t, () => verdict());
+  configure(f.r, { preset: 'lightweight' });
+  const r = f.r;
+  Object.assign(r, {
+    status: 'blocked', stage: 'checks', base: 'base', head: 'fix', publishedHead: 'fix',
+    finalFixHead: 'fix', checksHead: 'fix', rounds: 1, coverageRepair: true,
+    pr: 'https://example.invalid/pr/1', finalChecks: ['Unit tests'],
+    checks: [{ name: 'Unit tests', exit: 0, output: 'Passed' }],
+    fixCoverage: { head: 'fix', criteria: [], unverified: [{ id: 'layout', reason: 'Rendered placement needs review.' }] },
+    review: { ...verdict(), acceptanceCriteria: [{
+      id: 'layout', outcome: 'The description appears below the actions.',
+      verification: [{ kind: 'check', name: 'Unit tests', assertion: 'DOM order puts actions first.' }],
+      gap: 'Check visual placement.',
+    }] },
+  });
+  assert.deepEqual(manualCoverageCriteria(r), ['layout']);
+  r.checks![0].exit = 1;
+  assert.deepEqual(manualCoverageCriteria(r), []);
+  r.checks![0].exit = 0;
+  assert.throws(() => deferVerification(r, f.db, 'older'));
+
+  deferVerification(r, f.db, 'fix');
+  assert.equal(r.approval, undefined);
+  assert.equal(readyToPublish(r), false);
+  const [item] = humanChecklist(r);
+  assert.ok(item && typeof item !== 'string');
+  assert.match(item.action, /description appears below/);
+  r.status = 'ready';
+  f.db.save(r, 'manual_retry', { previous: 'checks' });
+  await f.run();
+  assert.equal(r.status, 'awaiting_manual_qa', r.reason);
+  assert.equal(r.head, 'fix');
+  assert.equal(r.manualApproval, undefined);
+  assert.equal(r.verified, undefined);
+  assert.deepEqual(f.calls, ['checks', 'publish', 'handoff']);
 });
 
 test('revalidate missing evidence at the same revision without edits or a new review', async t => {
