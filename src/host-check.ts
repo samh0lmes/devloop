@@ -1,5 +1,5 @@
 import { Human, Infrastructure } from './contract.ts';
-import { ghEnv, git, work } from './git.ts';
+import { changedCheckFiles, ghEnv, git, work } from './git.ts';
 import { command } from './proc.ts';
 import { pullNumber } from './reviews.ts';
 import type { Project } from './config.ts';
@@ -78,10 +78,7 @@ export function hostAdapter(r: Run, options: HostOptions, signal: AbortSignal) {
 }
 
 export async function runHostCheck(r: Run, check: HostCheck, signal: AbortSignal, redact: (value: string) => string): Promise<HostResult> {
-  const changed = (await git(['diff', '--name-only', '--diff-filter=d', r.base!, r.head!], signal, work(r)))
-    .split('\n').filter((file) => file && (!check.extensions || check.extensions.some((ext) => file.endsWith(ext))))
-    // A file name that starts with "-" would be read as an option by the command.
-    .map((file) => file.startsWith('-') ? './' + file : file);
+  const changed = await changedCheckFiles(r, check, signal);
   if (check.argv.includes('{changed}') && !changed.length)
     return { name: check.name, command: check.argv, exit: null, status: 'skipped', output: 'No changed files of this type.' };
   if (check.waitForCheckRun)

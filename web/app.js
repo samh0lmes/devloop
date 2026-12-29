@@ -91,6 +91,29 @@ function resumeGuidance(r, stop) {
   if (ci) box.append(ci);
   return box;
 }
+function nextRunAction(r) {
+  if (r.continuation) return {
+    label: r.continuation.gaps.length ? 'Add tests and continue' : 'Continue fixing',
+    action: 'continue-to-handoff',
+    extra: { confirmed: true },
+  };
+  if (r.recovery?.action === 'extend-fixes') return {
+    label: r.recovery.attempts ? 'Raise both limits and resume' : 'Allow one more fix',
+    action: r.recovery.action,
+    extra: r.recovery.attempts ? { confirmed: true } : {},
+  };
+  if (r.recovery?.action === 'revalidate-fixes')
+    return { label: 'Retry verification', action: r.recovery.action, extra: {} };
+  if (r.budgetResume) return {
+    label: 'Raise limit and resume',
+    action: 'resume',
+    extra: { limits: r.budgetResume },
+  };
+  if (r.question) return { label: 'Answer and resume', action: 'respond', extra: {} };
+  if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && r.reason?.startsWith('Browser QA is unverified'))
+    return { label: 'Retry browser QA', action: 'resume', extra: {} };
+  return { label: r.status === 'blocked' ? 'Retry this step' : 'Resume run', action: 'resume', extra: {} };
+}
 async function api(path, opts) {
   const res = await fetch(path, opts),
     j = await res.json();
@@ -240,6 +263,7 @@ function badge(r) {
   if (r.pauseRequested) return 'Pausing';
   if (r.status === 'awaiting_human_input') return 'Decision needed';
   if (r.status === 'awaiting_manual_qa') return 'Awaiting manual QA';
+  if (r.recovery?.action === 'revalidate-fixes') return 'Needs verification';
   if (r.kind === 'budget' && r.status === 'paused') {
     const stop = stoppedBudget(r);
     return stop && r.limits[stop.name] > stop.used
@@ -366,7 +390,8 @@ function buildCard(r) {
     const questions = r.verificationQuestions;
     const left = questions.filter(q => !q.answer).length;
     d.append(el('h4', '', left + (left === 1 ? ' confirmation needed' : ' confirmations needed')),
-      el('p', 'context', 'Answer each question for this revision. Once all are confirmed, resume independent review. Your answers do not run checks or approve the PR.'));
+      el('p', 'context', 'Confirm each prerequisite you have verified, then resume review.'));
+    const next = questions.find(item => !item.answer);
     for (const [index, item] of questions.entries()) {
       const section = el('section', 'review-overview');
       section.append(el('h4', '', (index + 1) + '. ' + item.question), el('p', 'context', item.detail));
@@ -376,10 +401,10 @@ function buildCard(r) {
         section.append(list);
       }
       const row = el('div', 'actions');
-      for (const [value, label] of [[true, 'Yes'], [false, 'Not yet']]) {
+      for (const [value, label] of [[true, 'Confirm prerequisite'], [false, 'Not yet']]) {
         const choice = button(label, () => control(r, 'answer-verification', {
           answer: item.id + (value ? ':yes' : ':no'),
-        }), item.answer === value ? 'primary' : '');
+        }), item === next && value ? 'primary' : '');
         choice.setAttribute('aria-pressed', String(item.answer === value));
         row.append(choice);
       }
@@ -401,19 +426,26 @@ function buildCard(r) {
         : labels[stop.name] + ' limit reached'
       : r.reason;
     const plan = r.continuation;
-    const reason = plan?.gaps.length ? 'Checks passed, but some requirements still need proof.' : pauseMessage;
-    d.append(el('p', 'question', q?.question || reason || 'Run paused'));
+    const next = nextRunAction(r);
+    const guidance = resumeGuidance(r, stop);
+    const prompt = guidance ?? el('div', 'resume-advice');
+    const recovery = r.recovery;
+    if (q || (!recovery && pauseMessage)) {
+      prompt.append(el('p', 'question', q?.question || pauseMessage));
+    }
+    if (r.budgetResume) {
+      const [[name, value]] = Object.entries(r.budgetResume);
+      prompt.append(el('p', 'context', (labels[name] ?? name) + ' limit will rise to ' + fmt(value) + '.'));
+    }
+    if (q) textLine(prompt, 'Recommendation', q.recommendation);
+    d.append(prompt);
+    const history = el('details');
+    history.append(el('summary', '', q ? 'Decision details' : 'Review and finding details'));
+    if (recovery && r.reason) history.append(el('p', 'context', r.reason));
     if (plan?.gaps.length) {
       const list = el('ul', 'context');
       for (const outcome of plan.gaps) list.append(el('li', '', outcome));
-      d.append(list);
-    }
-    const guidance = resumeGuidance(r, stop);
-    if (guidance) d.append(guidance);
-    const history = plan ? el('details') : d;
-    if (plan) {
-      history.append(el('summary', '', 'Review and finding details'));
-      d.append(history);
+      history.append(list);
     }
     if (r.latestReview) history.append(reviewOverview(r.latestReview));
     if (r.tracking?.unresolved.length) {
@@ -436,20 +468,13 @@ function buildCard(r) {
       section.append(list);
       history.append(section);
     }
-    if (stop) d.append(budgetEditor(r, stop));
     if (q) {
-      textLine(d, 'Example', q.example);
-      textLine(d, 'Why it matters', q.reason);
-      textLine(d, 'Context', q.context);
-      textLine(d, 'Recommendation', q.recommendation);
+      textLine(history, 'Example', q.example);
+      textLine(history, 'Why it matters', q.reason);
+      textLine(history, 'Context', q.context);
     }
-    if (
-      ['implement', 'review'].includes(r.stage) &&
-      r.turns >= r.limits.agentTurns &&
-      stop?.name !== 'agentTurns'
-    ) {
-      d.append(budgetEditor(r, { name: 'agentTurns', used: r.turns }));
-    }
+    const notes = q ? prompt : el('details');
+    if (!q) notes.append(el('summary', '', 'Additional instructions'));
     const box = el('textarea');
     box.placeholder = q
       ? 'Your decision…'
@@ -461,36 +486,49 @@ function buildCard(r) {
     box.value = draft?.question === q?.question ? (draft?.text ?? '') : '';
     box.oninput = () =>
       drafts.set(key, { question: q?.question, text: box.value });
-    d.append(box);
-    const row = el('div', 'actions');
-    const answer = async (resume) => {
-      if (!box.value.trim()) {
-        if (q || !resume) {
-          box.focus();
-          msg('Enter a response.', true);
-          return;
-        }
-        await control(r, 'resume');
+    notes.append(box);
+    const answer = (resume) => {
+      const response = box.value.trim();
+      if (!response) {
+        box.focus();
+        msg(q ? 'Enter your decision to continue.' : 'Enter instructions to save.', true);
         return;
       }
-      await control(r, 'respond', { response: box.value.trim(), resume });
+      return control(r, 'respond', { response, resume, ...(resume && next.extra) });
     };
-    const recovery = r.recovery;
-    const recoveryLabel = recovery?.attempts ? 'Raise both limits & resume'
-      : recovery?.action === 'extend-fixes' ? 'Allow one more fix & resume' : 'Revalidate fixes';
-    if (plan) row.append(button('Continue to handoff', async () => {
-      if (box.value.trim()) return msg('Save your instructions before continuing.', true);
-      await control(r, 'continue-to-handoff', { confirmed: true });
+    const actions = el('div', 'actions');
+    actions.append(button(next.label, () => {
+      if (q || (next.action === 'resume' && box.value.trim())) return answer(true);
+      if (box.value.trim()) {
+        notes.open = true;
+        box.focus();
+        return msg('Save your instructions before continuing.', true);
+      }
+      return control(r, next.action, next.extra);
     }, 'primary'));
-    if (recovery) row.append(button(recoveryLabel, async () => {
-      if (box.value.trim()) return msg('Save your instructions before starting recovery.', true);
-      await control(r, recovery.action, recovery.attempts ? { confirmed: true } : {});
-    }, plan ? 'link' : 'primary'));
-    row.append(
-      ...(!recovery ? [button(q ? 'Respond & resume' : 'Resume', () => answer(true), 'primary')] : []),
-      button('Save instructions', () => answer(false)),
-      button('Budgets & details', () => details(r), 'link'),
-    );
+    prompt.append(actions);
+    (q ? actions : notes).append(button(q ? 'Save decision' : 'Save instructions', () => answer(false)));
+    if (!q) d.append(notes);
+    if (stop) d.append(budgetEditor(r, stop));
+    if (
+      ['implement', 'review'].includes(r.stage) &&
+      r.turns >= r.limits.agentTurns &&
+      stop?.name !== 'agentTurns'
+    ) {
+      d.append(budgetEditor(r, { name: 'agentTurns', used: r.turns }));
+    }
+    const row = el('div', 'actions');
+    if (plan && recovery?.action === 'extend-fixes')
+      history.append(button(recovery.attempts ? 'Raise both limits & resume' : 'Allow one more fix & resume', () => {
+        if (box.value.trim()) {
+          notes.open = true;
+          box.focus();
+          return msg('Save your instructions before continuing.', true);
+        }
+        return control(r, recovery.action, recovery.attempts ? { confirmed: true } : {});
+      }));
+    if (history.childElementCount > 1) prompt.after(history);
+    row.append(button('Budgets & details', () => details(r), 'link'));
     if (r.deferrable?.length) row.append(button('Defer unavailable checks', () => {
       if (confirm('Leave these criteria unverified on ' + r.head.slice(0, 8) + '? ' +
           r.deferrable.join(', ') + '. Devloop will retry configured checks and require manual QA before readiness.'))
@@ -1197,14 +1235,10 @@ async function details(input) {
     if (pr) controls.append(pr);
     if (r.status === 'running' && !r.pauseRequested)
       controls.append(button('Pause run', () => control(r, 'pause', {}, true)));
-    if (needsInput(r) && !r.question && r.status !== 'awaiting_manual_qa')
-      controls.append(
-        button(
-          r.status === 'blocked' ? 'Retry current stage' : 'Resume run',
-          () => control(r, 'resume', {}, true),
-          'primary',
-        ),
-      );
+    if (needsInput(r) && !r.question && !r.verificationQuestions?.length && r.status !== 'awaiting_manual_qa') {
+      const next = nextRunAction(r);
+      controls.prepend(button(next.label, () => control(r, next.action, next.extra, true), 'primary'));
+    }
     if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && /browser/i.test(r.reason ?? '') && !r.browserWaived)
       controls.append(button('Skip browser QA', () => {
         if (confirm('Finish ' + r.ticket + ' without browser QA? The PR will say browser QA was skipped. Then retry the current stage.'))

@@ -19,7 +19,7 @@ import { testEvidence, trackedForPrompt } from './findings.ts';
 import { runHostCheck } from './host-check.ts';
 import { runExternalBrowser } from './external-browser.ts';
 import { guidance, reviewGuidance } from './review-guidance.ts';
-import { checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
+import { changedCheckFiles, checkRepo, clean, git, work, prepare, snapshot } from './git.ts';
 import { success } from './proc.ts';
 import { assessBrowserEvidence, browserInstructions, deferredBrowserScenarios, providerBrowserScenarios } from './browser-evidence.ts';
 import { acceptanceVerification } from './acceptance.ts';
@@ -511,13 +511,19 @@ export function actions(r: Run, db: Store, s: AbortSignal) {
         continue;
       }
       try {
-        const v = await container(r, 'command', args, s);
+        const changed = await changedCheckFiles(r, c, s);
+        if (c.argv.includes('{changed}') && !changed.length) {
+          result.push({ name: c.name, command: args, exit: null, status: 'skipped', output: 'No changed files of this type.' });
+          continue;
+        }
+        const argv = args.flatMap(arg => arg === '{changed}' ? changed : [arg]);
+        const v = await container(r, 'command', argv, s);
         let output = (v.out + '\n' + v.err).slice(-10000);
         for (const ref of Object.values(r.p.checkEnv)) {
           const secret = process.env[ref];
           if (secret) output = output.replaceAll(secret, '[redacted]');
         }
-        result.push({ name: c.name, command: args, exit: v.code, output: redactSecrets(output) });
+        result.push({ name: c.name, command: argv, exit: v.code, output: redactSecrets(output) });
         if (v.code) break;
       } catch (error) {
         if (!(error instanceof Infrastructure) || s.aborted) throw error;

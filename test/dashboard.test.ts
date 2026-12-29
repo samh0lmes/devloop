@@ -272,10 +272,11 @@ test(
       await page.getByText('Budgets saved.').waitFor();
       await page.getByRole('button', { name: 'Close dialog' }).click();
       assert.match(await answer.inputValue(), /exhibits/);
-      await page.getByText('Save instructions').click();
+      await page.getByRole('button', { name: 'Save decision' }).click();
       await page.getByText('Answer saved;', { exact: false }).waitFor();
       assert.equal(f.db.load('DEMO-1712')?.turns, 8);
       assert.equal(f.db.load('DEMO-1712')?.limits.agentTurns, 10);
+      await page.getByText('Additional instructions', { exact: true }).click();
       assert.equal(await answer.inputValue(), '');
       await page.getByText('New run', { exact: false }).first().click();
       await page.getByLabel('Project', { exact: true }).selectOption('other');
@@ -428,6 +429,7 @@ test('dashboard summarizes saved review findings against the current revision', 
       try {
         const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
         await page.goto(f.url);
+        await page.getByText('Review and finding details', { exact: true }).click();
         await page.getByText('1 blocker', { exact: true }).waitFor();
         await page.getByText('Continue if the review blocker is actionable', { exact: true }).waitFor();
         await page.getByText('1 cleanup item', { exact: true }).waitFor();
@@ -484,7 +486,7 @@ test('dashboard summarizes saved review findings against the current revision', 
       f.db.save(r, 'blocked');
       const blocked = (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
       assert.equal(blocked.resumeAdvice.title, 'Fix browser QA before retrying');
-      assert.match(blocked.resumeAdvice.detail, /Keep the current budget/);
+      assert.match(blocked.resumeAdvice.detail, /retry browser verification/);
     }
   } finally {
     await f.close();
@@ -527,6 +529,19 @@ test(
       await input.fill('846011');
       assert.equal(await save.isDisabled(), true);
       await input.fill('1000000');
+      const row = (await f.list()).find((run: { ticket: string }) => run.ticket === r.key);
+      assert.deepEqual(row.budgetResume, { uncachedPlusOutput: 911011 });
+      await page.getByText('Uncached input + output limit will rise to 911,011.').waitFor();
+      const mockResume = (route: import('playwright-core').Route) => route.fulfill({ json: { message: 'Queued' } });
+      await page.route('**/api/control', mockResume);
+      const resume = page.waitForRequest('**/api/control');
+      await page.getByRole('button', { name: 'Raise limit and resume' }).click();
+      assert.deepEqual((await resume).postDataJSON(), {
+        action: 'resume', project: r.project, ticket: r.key, version: row.version,
+        limits: { uncachedPlusOutput: 911011 },
+      });
+      await page.getByText('Queued', { exact: true }).waitFor();
+      await page.unroute('**/api/control', mockResume);
       await page.waitForResponse((resp) => resp.url().endsWith('/api/runs'));
       assert.equal(await input.inputValue(), '1000000');
       await save.click();
@@ -806,18 +821,33 @@ test('dashboard offers revision-bound revalidation and one explicit extra fix on
         const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
         await page.route('**/api/control', route => route.fulfill({ json: { message: 'Queued' } }));
         await page.goto(f.url);
-        if (extend) await page.getByText('Review and finding details', { exact: true }).click();
-        await page.locator('.review-findings').getByText('Missing navigation assertion').first().waitFor({ timeout: 4000 });
-        if (extend) {
-          const continuation = page.waitForRequest('**/api/control');
-          await page.getByRole('button', { name: 'Continue to handoff' }).click();
-          assert.deepEqual((await continuation).postDataJSON(), { action: 'continue-to-handoff', project: r.project,
-            ticket: r.key, version: row.version, confirmed: true });
-          await page.getByText('Queued', { exact: true }).waitFor();
-        }
+        const card = page.locator('#attention article').filter({ hasText: r.key });
+        const primary = card.locator('button.primary');
+        assert.equal(await primary.count(), 1);
+        assert.equal(await primary.innerText(), extend ? 'Continue fixing' : 'Retry verification');
+        const history = card.locator('details').filter({ hasText: 'Review and finding details' });
+        assert.equal(await history.evaluate((element: HTMLDetailsElement) => element.open), false);
+        if (!extend) await card.getByText('The fix still needs verification', { exact: true }).waitFor();
+
         const request = page.waitForRequest('**/api/control');
-        await page.getByRole('button', { name: mode === 'both' ? 'Raise both limits & resume' : extend ? 'Allow one more fix & resume' : 'Revalidate fixes', exact: true }).click();
-        assert.deepEqual((await request).postDataJSON(), { action: row.recovery.action, project: r.project, ticket: r.key, version: row.version, ...(mode === 'both' && { confirmed: true }) });
+        await primary.click();
+        assert.deepEqual((await request).postDataJSON(), {
+          action: extend ? 'continue-to-handoff' : 'revalidate-fixes',
+          project: r.project, ticket: r.key, version: row.version,
+          ...(extend && { confirmed: true }),
+        });
+        await page.getByText('Queued', { exact: true }).waitFor();
+
+        await history.locator('summary').click();
+        await history.getByText('Missing navigation assertion').first().waitFor({ timeout: 4000 });
+        if (extend) {
+          const recovery = page.waitForRequest('**/api/control');
+          await card.getByRole('button', { name: mode === 'both' ? 'Raise both limits & resume' : 'Allow one more fix & resume', exact: true }).click();
+          assert.deepEqual((await recovery).postDataJSON(), {
+            action: row.recovery.action, project: r.project, ticket: r.key, version: row.version,
+            ...(mode === 'both' && { confirmed: true }),
+          });
+        }
         await page.close();
       }
     }

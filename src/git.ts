@@ -52,6 +52,18 @@ export async function git(
     'git ' + (args.find((a) => !a.startsWith('-')) ?? 'operation'),
   );
 }
+export async function changedCheckFiles(r: Run, check: Run['p']['checks'][number], signal: AbortSignal) {
+  if (!check.argv.includes('{changed}')) return [];
+  if (!r.base || !r.head) throw new Infrastructure('Missing verification revision.');
+  const files = await git(
+    ['diff', '--name-status', '--no-renames', '-z', '--diff-filter=d', r.base, r.head, '--', ...(check.paths ?? [])],
+    signal, work(r),
+  );
+  return files.split('\0')
+    .filter((_, index) => index % 2 === 1)
+    .filter(file => file && (!check.extensions || check.extensions.some(ext => file.endsWith(ext))))
+    .map(file => file.startsWith('-') ? './' + file : file);
+}
 export function commitArgs(p: { commitSigning?: { name: string; email: string; signingKey: string } }) {
   const c = p.commitSigning;
   if (!c) return ['-c', 'user.name=Devloop', '-c', 'user.email=devloop@localhost'];
