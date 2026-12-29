@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Project } from './config.ts';
 import { Human, Unresolved } from './contract.ts';
-import { acceptanceVerification } from './acceptance.ts';
+import { acceptanceVerification, manualCoverageCriteria } from './acceptance.ts';
 import { blockerFeedback, exhausted, openBlockers } from './findings.ts';
 import type { Run } from './state.ts';
 
@@ -145,6 +145,7 @@ export function missingCoverage(r: Run) {
 
 // An explicit, previewable continuation for a stopped run. Never applied by ordinary resume.
 export function continuationPlan(r: Run) {
+  if (manualCoverageCriteria(r).length) return;
   const option = recoveryOption(r);
   const plan = r.execution;
   if (!option || !plan || plan.fixes == null || r.pendingReviews || r.verificationDeferral) return;
