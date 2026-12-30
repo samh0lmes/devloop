@@ -67,6 +67,7 @@ export function reconcile(r: Run, verdict: Review, round: number): RoundStats | 
     match.line = f.line;
     match.explanation = f.explanation;
     match.remediation = f.remediation;
+    match.decisionBrief = f.decisionBrief;
     match.severity = f.severity;
     match.category = f.category ?? match.category;
     match.rule = f.rule ?? match.rule;

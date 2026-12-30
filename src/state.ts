@@ -188,6 +188,7 @@ export interface Run {
   review?: Review;
   checks?: Check[];
   feedback?: string;
+  findingDirection?: string;
   pr?: string;
   browserNeeded?: boolean;
   // Set by the developer to finish without browser QA. The PR discloses it; nothing is verified in a browser.

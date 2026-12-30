@@ -33,7 +33,7 @@ import { rebaseRun } from './rebase.ts';
 import { addressReviews } from './reviews.ts';
 import { sweep } from './container.ts';
 import { reconcile, threshold } from './usage.ts';
-import { execute } from './engine.ts';
+import { execute, findingAttemptStop } from './engine.ts';
 import { doctor } from './doctor.ts';
 import { runMetrics } from './metrics.ts';
 import { actions, checkImplementationRunner } from './actions.ts';
@@ -146,6 +146,8 @@ async function main() {
       'continue-to-handoff': { type: 'boolean' },
       'revalidate-fixes': { type: 'boolean' },
       'defer-verification': { type: 'boolean' },
+      'retry-findings': { type: 'boolean' },
+      'fix-direction': { type: 'string' },
       stage: { type: 'string' },
       'extend-minutes': { type: 'string' },
       'linear-ticket': { type: 'string' },
@@ -239,6 +241,11 @@ async function main() {
   const execution = runExecution(v);
   const revalidate = v['revalidate-fixes'];
   const continueRun = v['continue-to-handoff'];
+  if (v['retry-findings'] && (cmd !== 'retry' || v.stage !== 'review' || v.limit || continueRun ||
+      revalidate || v['defer-verification'] || Object.keys(execution).length) ||
+      v['fix-direction'] !== undefined && (!v['retry-findings'] || !v['fix-direction'].trim() || v['fix-direction'].length > 16000))
+    throw Error('Use retry --stage review --retry-findings with optional --fix-direction.');
+
   if (continueRun && (cmd !== 'retry' || revalidate || v.limit || v['defer-verification'] ||
       Object.keys(execution).length || v['token-budget'] || v['extend-minutes']))
     throw Error('Use retry --continue-to-handoff without other overrides.');
@@ -774,6 +781,12 @@ async function main() {
         }
         if (v.stage !== r.stage || ['done', 'cancelled'].includes(r.status))
           throw Error('retry requires the current unfinished stage');
+        if (v['retry-findings']) {
+          const stop = findingAttemptStop(r);
+          if (!stop?.retry) throw Error('An additional fix attempt is unavailable.');
+          Object.assign(r.limits, stop.retry);
+          r.findingDirection = v['fix-direction']?.trim() ?? stop.brief.recommendation;
+        }
         const continuation = continueRun ? continueToHandoff(r) : undefined;
         if (extendFixes || revalidate) recoverFixes(r, execution.fixes, v.revision);
         if (revalidate) {
