@@ -233,7 +233,7 @@ async function agentPrompt(
     const applicable = await reviewGuidance(r, s, files);
     if (applicable) context.push(applicable);
     context.push(
-      'Use the supplied precheck results. Do not duplicate findings for checks that already ran. Give every finding a category (correctness, security, requirement, test, convention, style). A convention finding must name the guidance file and quote the rule it applies in rule; without one, mark it optional. Report each issue once. Do not set id on a new issue.',
+      'Use the supplied precheck results. Do not duplicate findings for checks that already ran. Give every finding a category (correctness, security, requirement, test, convention, style). A convention finding must name the guidance file and quote the rule it applies in rule; without one, mark it optional. Report each issue once. Do not set id on a new issue. For each blocking finding, provide decisionBrief. In impact, use one sentence to say what can happen and when, in language the product owner can understand. In recommendation, use at most two short sentences to recommend the behavior to implement. Keep file names, code identifiers, test details and internal jargon in the technical finding.',
     );
     const secondOpinion = r.execution?.preset === 'high-assurance' && previous?.head === r.head && !r.verificationRetry;
     if (previous && !secondOpinion) {

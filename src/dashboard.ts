@@ -1,3 +1,4 @@
+import { findingAttemptStop } from './engine.ts';
 import { continuationPlan, recoveryOption, executionNames, executionOptions, resolveExecution } from './execution.ts';
 import { verificationQuestions } from './decisions.ts';
 import { startReviewWatch } from './review-watch.ts';
@@ -43,7 +44,7 @@ const files = new Map([
 ]);
 const model = z.string().regex(/^[a-zA-Z0-9][\w./:-]{0,127}$/);
 const control = z.strictObject({
-  action: z.enum(['run', 'respond', 'resume', 'continue-to-handoff', 'extend-fixes', 'revalidate-fixes', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
+  action: z.enum(['run', 'respond', 'resume', 'continue-to-handoff', 'retry-findings', 'extend-fixes', 'revalidate-fixes', 'pause', 'cancel', 'delete', 'budget', 'workspace-start', 'workspace-stop', 'workspace-restart', 'open-editor', 'open-terminal', 'resume-agent', 'answer-verification', 'complete', 'approve', 'skip-browser-qa', 'defer-verification', 'browser-qa']),
   ticket: ticketKey.optional(),
   task: z.string().trim().min(1).max(16000).optional(),
   project: safeName,
@@ -94,6 +95,11 @@ function resumeAdvice(r: Run, review?: ReturnType<typeof latestReview>) {
   if (manualCoverageCriteria(r).length) return {
     title: 'Manual QA is the next step',
     detail: 'Automated tests passed. Review the remaining criteria in the app before marking the draft ready.',
+  };
+  const findingStop = findingAttemptStop(r);
+  if (findingStop) return {
+    title: findingStop.brief.impact,
+    detail: findingStop.brief.recommendation,
   };
   const continuation = continuationPlan(r);
   if (continuation) return {
@@ -175,6 +181,7 @@ function summary(r: Run, db: Store) {
   const review = ['paused', 'blocked', 'awaiting_human_input', 'awaiting_manual_qa'].includes(r.status)
     ? latestReview(r, db)
     : undefined;
+  const findingStop = findingAttemptStop(r);
   return {
     ticket: r.key,
     project: r.project,
@@ -192,13 +199,14 @@ function summary(r: Run, db: Store) {
     manualApproval: r.manualApproval,
     environment: r.workspace ? 'Started' : r.workspaceError ? 'Setup failed' : r.p.development ? 'Stopped' : undefined,
     question: r.pendingInput,
-    reason: r.reason,
+    reason: findingStop ? undefined : r.reason,
     kind: r.failureKind,
     limits: r.limits,
     limitStop: r.limitStop,
     budgetResume: budgetResume(r),
     recovery: recoveryOption(r),
     continuation: continuationPlan(r),
+    findingAttemptStop: findingStop,
     resumeAdvice: resumeAdvice(r, review),
     verificationQuestions: verificationQuestions(r),
     manualQAContinuation: manualCoverageCriteria(r).length > 0,
@@ -502,6 +510,13 @@ export function dashboardServer(root: string) {
           if (!b.confirmed || !r.head || r.status !== 'blocked') throw Error('Confirm the verification deferral.');
           command = 'retry';
           args.push('--stage', r.stage, '--defer-verification', '--revision', r.head);
+        }
+        if (b.action === 'retry-findings') {
+          const stop = findingAttemptStop(r);
+          if (!b.confirmed || !stop?.retry || b.limits) throw Error('An additional fix attempt is unavailable.');
+          command = 'retry';
+          args.push('--stage', r.stage, '--retry-findings');
+          if (b.response) args.push('--fix-direction=' + b.response);
         }
         if (b.action === 'continue-to-handoff') {
           if (!continuationPlan(r) || !b.confirmed || b.limits) throw Error('Confirm the current continuation plan.');

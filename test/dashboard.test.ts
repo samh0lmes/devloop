@@ -493,6 +493,65 @@ test('dashboard summarizes saved review findings against the current revision', 
   }
 });
 
+test('review attempt stop offers a single extra fix instead of a generic retry', async () => {
+  const f = await fixture();
+  try {
+    const r = f.r;
+    delete r.pendingInput;
+    r.status = 'blocked';
+    r.stage = 'review';
+    r.failureKind = 'implementation';
+    r.reason = 'Remediation did not resolve F1 (a.ts).';
+    r.limits.findingAttempts = 2;
+    r.findings = [{
+      id: 'F1', file: 'a.ts', kind: 'blocking', severity: 'high', line: 1,
+      explanation: 'Still broken', remediation: 'Fix it', status: 'unresolved',
+      decisionBrief: { impact: 'A refund can stay reserved if the worker stops early.', recommendation: 'Release it after verifying the refund was never sent.' },
+      attempts: 2, firstRound: 1, lastRound: 3, seen: 3,
+    }];
+    f.db.save(r, 'blocked');
+
+    const current = async () => (await f.list()).find((row: { ticket: string }) => row.ticket === r.key);
+    const run = await current();
+    assert.equal(run.resumeAdvice.title, 'A refund can stay reserved if the worker stops early.');
+    assert.equal(run.reason, undefined);
+    assert.deepEqual(run.findingAttemptStop.retry, { findingAttempts: 3 });
+    assert.equal((await f.post({ project: r.project, ticket: r.key, version: run.version, action: 'retry-findings' })).status, 400);
+
+    if (process.env.DEVLOOP_TEST_CHROMIUM) {
+      const browser = await chromium.launch({ executablePath: process.env.DEVLOOP_TEST_CHROMIUM });
+      try {
+        const page = await browser.newPage();
+        await page.route('**/api/control', route => route.fulfill({ json: { message: 'Queued' } }));
+        await page.goto(f.url);
+        const retry = page.getByRole('button', { name: 'Continue', exact: true });
+        await page.getByText('A refund can stay reserved if the worker stops early.', { exact: true }).waitFor();
+        await page.getByText('Suggested fix:', { exact: true }).waitFor();
+        assert.equal(await page.getByText('Remediation did not resolve F1 (a.ts).', { exact: true }).count(), 0);
+        const direction = page.getByRole('textbox', { name: 'What should Devloop do?' });
+        await direction.fill('Check with the provider before releasing a reservation.');
+        await retry.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Retry this step' }).count(), 0);
+        const request = page.waitForRequest('**/api/control');
+        await retry.click();
+        assert.deepEqual((await request).postDataJSON(), {
+          project: r.project, ticket: r.key, version: run.version, action: 'retry-findings', confirmed: true, response: 'Check with the provider before releasing a reservation.',
+        });
+      } finally {
+        await browser.close();
+      }
+    }
+
+    r.limits.findingAttempts = r.findings[0].attempts = 5;
+    f.db.save(r, 'blocked');
+    const capped = (await current()).findingAttemptStop;
+    assert.equal(capped.limit, 5);
+    assert.equal(capped.retry, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
 test(
   'budget stop is editable on the run card across polls, and saving preserves the checkpoint',
   { skip: !process.env.DEVLOOP_TEST_CHROMIUM },

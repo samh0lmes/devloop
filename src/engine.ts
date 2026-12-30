@@ -1,3 +1,4 @@
+import { provisionalLimits, runLimits } from './config.ts';
 import { browserLimitReached, missingCoverage, prepareCheckRepair } from './execution.ts';
 import type { actions } from './actions.ts';
 import { acceptanceBlocker, readyToPublish, checksComplete, coverageFinding, retainHumanReports } from './acceptance.ts';
@@ -88,6 +89,25 @@ function repairFinalChecks(r: Run, failed: Check[], gaps?: string[]) {
     : 'Failed checks: ' + JSON.stringify(failed);
   return fix(r, prepareCheckRepair(r, failed.map(c => c.name), reason), 'check');
 }
+export function findingAttemptStop(r: Run) {
+  if (r.status !== 'blocked' || r.stage !== 'review' || r.failureKind !== 'implementation' ||
+      !r.reason.startsWith('Remediation did not resolve ') || r.pendingInput || r.pendingReviews) return;
+  const limit = r.limits.findingAttempts ?? provisionalLimits.findingAttempts;
+  const findings = exhausted(r, limit);
+  if (!findings.length) return;
+  const fixLimit = r.execution?.fixes;
+  const [first] = findings;
+  const brief = first.decisionBrief ?? { impact: first.explanation, recommendation: first.remediation };
+  const ids = findings.map(f => f.id);
+  if (findings.some(f => f.attempts !== limit) ||
+      (fixLimit != null && (r.fixIterations ?? 0) >= fixLimit)) return { ids, limit, brief };
+  try {
+    return { ids, limit, brief, retry: runLimits(['findingAttempts=' + (limit + 1)]) };
+  } catch {
+    return { ids, limit, brief };
+  }
+}
+
 function applyReview(r: Run): Stage {
   const verdict = r.review!;
   reconcileFindings(r, verdict, r.rounds); // No-op when this round was already folded in.
@@ -114,7 +134,10 @@ function applyReview(r: Run): Stage {
       throw new Unresolved('Remediation did not resolve ' + stuck.map(({ id, file }) => id + ' (' + file + ')').join(', ') +
         '. Give the implementer direction or resolve it by hand.');
     if (r.rounds === r.limits.reviews && requestDependencyDecision(r, dependencies)) return 'review';
-    return fix(r, blockerFeedback(blockers), 'review');
+    const direction = r.findingDirection;
+    delete r.findingDirection;
+    const feedback = blockerFeedback(blockers);
+    return fix(r, direction ? 'Developer direction for this fix: ' + direction + '\nReview findings: ' + feedback : feedback, 'review');
   }
   if (requestDependencyDecision(r, dependencies))
     return 'review';

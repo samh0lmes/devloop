@@ -86,12 +86,17 @@ function resumeGuidance(r, stop) {
   });
   if (!advice) return;
   const box = el('div', 'resume-advice');
-  box.append(el('strong', '', advice.title), el('p', 'context', advice.detail));
+  box.append(el('strong', '', advice.title));
+  if (r.findingAttemptStop) textLine(box, 'Suggested fix:', advice.detail);
+  else box.append(el('p', 'context', advice.detail));
   const ci = githubLink(advice.ciURL, /^\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*\/?$/, 'Open failing CI ↗');
   if (ci) box.append(ci);
   return box;
 }
 function nextRunAction(r) {
+  if (r.findingAttemptStop) return r.findingAttemptStop.retry
+    ? { label: 'Continue', action: 'retry-findings', extra: { confirmed: true } }
+    : { label: 'Open workspace' };
   if (r.manualQAContinuation) return {
     label: 'Continue to manual QA', action: 'defer-verification', extra: { confirmed: true },
   };
@@ -116,6 +121,32 @@ function nextRunAction(r) {
   if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && r.reason?.startsWith('Browser QA is unverified'))
     return { label: 'Retry browser QA', action: 'resume', extra: {} };
   return { label: r.status === 'blocked' ? 'Retry this step' : 'Resume run', action: 'resume', extra: {} };
+}
+function findingDecision(r, close = false) {
+  const form = el('form', 'space');
+  const direction = el('textarea');
+  direction.maxLength = 16000;
+  direction.placeholder = 'Leave blank to use the suggested fix';
+  const key = keyOf(r);
+  const draft = drafts.get(key);
+  direction.value = draft?.findingHead === r.head ? draft.text : '';
+  direction.oninput = () => drafts.set(key, { findingHead: r.head, text: direction.value });
+  const actions = el('div', 'actions');
+  const submit = button('Continue', undefined, 'primary');
+  submit.type = 'submit';
+  actions.append(submit);
+  form.append(field('What should Devloop do?', direction), actions);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const response = direction.value.trim() || undefined;
+      if (await control(r, 'retry-findings', { confirmed: true, response }, close)) drafts.delete(key);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return form;
 }
 async function api(path, opts) {
   const res = await fetch(path, opts),
@@ -433,7 +464,7 @@ function buildCard(r) {
     const guidance = resumeGuidance(r, stop);
     const prompt = guidance ?? el('div', 'resume-advice');
     const recovery = r.recovery;
-    if (q || (!recovery && !r.manualQAContinuation && pauseMessage)) {
+    if (q || (!recovery && !r.manualQAContinuation && !r.findingAttemptStop && pauseMessage)) {
       prompt.append(el('p', 'question', q?.question || pauseMessage));
     }
     if (r.budgetResume) {
@@ -445,6 +476,8 @@ function buildCard(r) {
     const history = el('details');
     history.append(el('summary', '', q ? 'Decision details' : 'Review and finding details'));
     if ((recovery || r.manualQAContinuation) && r.reason) history.append(el('p', 'context', r.reason));
+    if (r.findingAttemptStop?.retry) history.append(el('p', 'context',
+      'Continuing raises the per-finding attempt limit from ' + r.findingAttemptStop.limit + ' to ' + r.findingAttemptStop.retry.findingAttempts + '.'));
     if (plan?.gaps.length) {
       const list = el('ul', 'context');
       for (const outcome of plan.gaps) list.append(el('li', '', outcome));
@@ -476,42 +509,56 @@ function buildCard(r) {
       textLine(history, 'Why it matters', q.reason);
       textLine(history, 'Context', q.context);
     }
-    const notes = q ? prompt : el('details');
-    if (!q) notes.append(el('summary', '', 'Additional instructions'));
-    const box = el('textarea');
-    box.placeholder = q
-      ? 'Your decision…'
-      : 'Additional instructions (optional)…';
-    box.setAttribute('aria-label', 'Instructions for ' + r.ticket);
-    box.maxLength = 16000;
-    const key = keyOf(r),
-      draft = drafts.get(key);
-    box.value = draft?.question === q?.question ? (draft?.text ?? '') : '';
-    box.oninput = () =>
-      drafts.set(key, { question: q?.question, text: box.value });
-    notes.append(box);
-    const answer = (resume) => {
-      const response = box.value.trim();
-      if (!response) {
-        box.focus();
-        msg(q ? 'Enter your decision to continue.' : 'Enter instructions to save.', true);
-        return;
-      }
-      return control(r, 'respond', { response, resume, ...(resume && next.extra) });
-    };
-    const actions = el('div', 'actions');
-    actions.append(button(next.label, () => {
-      if (q || (next.action === 'resume' && box.value.trim())) return answer(true);
-      if (box.value.trim()) {
-        notes.open = true;
-        box.focus();
-        return msg('Save your instructions before continuing.', true);
-      }
-      return control(r, next.action, next.extra);
-    }, 'primary'));
-    prompt.append(actions);
-    (q ? actions : notes).append(button(q ? 'Save decision' : 'Save instructions', () => answer(false)));
-    if (!q) d.append(notes);
+    if (next.action === 'retry-findings') {
+      prompt.append(findingDecision(r));
+    } else {
+      const notes = q ? prompt : el('details');
+      if (!q) notes.append(el('summary', '', 'Additional instructions'));
+      const box = el('textarea');
+      box.placeholder = q
+        ? 'Your decision…'
+        : 'Additional instructions (optional)…';
+      box.setAttribute('aria-label', 'Instructions for ' + r.ticket);
+      box.maxLength = 16000;
+      const key = keyOf(r),
+        draft = drafts.get(key);
+      box.value = draft?.question === q?.question ? (draft?.text ?? '') : '';
+      box.oninput = () =>
+        drafts.set(key, { question: q?.question, text: box.value });
+      notes.append(box);
+      const answer = (resume) => {
+        const response = box.value.trim();
+        if (!response) {
+          box.focus();
+          msg(q ? 'Enter your decision to continue.' : 'Enter instructions to save.', true);
+          return;
+        }
+        return control(r, 'respond', { response, resume, ...(resume && next.extra) });
+      };
+      const actions = el('div', 'actions');
+      actions.append(button(next.label, () => {
+        if (!next.action) return details(r, true);
+        if (q || (next.action === 'resume' && box.value.trim())) return answer(true);
+        if (box.value.trim()) {
+          notes.open = true;
+          box.focus();
+          return msg('Save your instructions before continuing.', true);
+        }
+        return control(r, next.action, next.extra);
+      }, 'primary'));
+      prompt.append(actions);
+      (q ? actions : notes).append(button(q ? 'Save decision' : 'Save instructions', () => answer(false)));
+      if (!q) d.append(notes);
+      if (plan && recovery?.action === 'extend-fixes')
+        history.append(button(recovery.attempts ? 'Raise both limits & resume' : 'Allow one more fix & resume', () => {
+          if (box.value.trim()) {
+            notes.open = true;
+            box.focus();
+            return msg('Save your instructions before continuing.', true);
+          }
+          return control(r, recovery.action, recovery.attempts ? { confirmed: true } : {});
+        }));
+    }
     if (stop) d.append(budgetEditor(r, stop));
     if (
       ['implement', 'review'].includes(r.stage) &&
@@ -521,15 +568,6 @@ function buildCard(r) {
       d.append(budgetEditor(r, { name: 'agentTurns', used: r.turns }));
     }
     const row = el('div', 'actions');
-    if (plan && recovery?.action === 'extend-fixes')
-      history.append(button(recovery.attempts ? 'Raise both limits & resume' : 'Allow one more fix & resume', () => {
-        if (box.value.trim()) {
-          notes.open = true;
-          box.focus();
-          return msg('Save your instructions before continuing.', true);
-        }
-        return control(r, recovery.action, recovery.attempts ? { confirmed: true } : {});
-      }));
     if (history.childElementCount > 1) prompt.after(history);
     row.append(button('Budgets & details', () => details(r), 'link'));
     if (r.deferrable?.length) row.append(button('Defer unavailable checks', () => {
@@ -1207,7 +1245,7 @@ function manualQASection(r, data) {
   }
   body.append(section);
 }
-async function details(input) {
+async function details(input, focusWorkspace = false) {
   const r = state.runs.find((v) => keyOf(v) === keyOf(input));
   if (!r) return;
   const id = modal(r.ticket + ' · ' + r.project),
@@ -1230,7 +1268,7 @@ async function details(input) {
       ),
     );
     body.append(line);
-    if (d.reason && !r.manualQAContinuation) textLine(body, '', d.reason);
+    if (d.reason && !r.manualQAContinuation && !r.findingAttemptStop) textLine(body, '', d.reason);
     const guidance = resumeGuidance(r, stoppedBudget(r));
     if (guidance) body.append(guidance);
     const controls = el('div', 'actions');
@@ -1240,7 +1278,8 @@ async function details(input) {
       controls.append(button('Pause run', () => control(r, 'pause', {}, true)));
     if (needsInput(r) && !r.question && !r.verificationQuestions?.length && r.status !== 'awaiting_manual_qa') {
       const next = nextRunAction(r);
-      controls.prepend(button(next.label, () => control(r, next.action, next.extra, true), 'primary'));
+      if (next.action === 'retry-findings') guidance?.append(findingDecision(r, true));
+      else if (next.action) controls.prepend(button(next.label, () => control(r, next.action, next.extra, true), 'primary'));
     }
     if (r.status === 'blocked' && ['checks', 'handoff'].includes(r.stage) && /browser/i.test(r.reason ?? '') && d.execution?.browserQA)
       controls.append(button('Skip browser QA', () => {
@@ -1296,6 +1335,7 @@ async function details(input) {
       body.append(section);
     }
     workspaceSections(r, data);
+    if (focusWorkspace) body.querySelector('.workspace-section')?.scrollIntoView();
     acceptanceSection(data);
     manualQASection(r, data);
     const review = data.latestReview ?? reviewFromLogs(data.logs, d);

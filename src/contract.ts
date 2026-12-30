@@ -69,6 +69,10 @@ export const reviewFinding = z.strictObject({
   line: z.int().positive().nullable(),
   explanation: z.string().min(1),
   remediation: z.string().min(1),
+  decisionBrief: z.strictObject({
+    impact: z.string().trim().min(1).max(220),
+    recommendation: z.string().trim().min(1).max(250),
+  }).nullish(),
   prerequisite: dependency.nullish(),
   // Echo the id of a tracked finding when this is the same issue; omit it for a new issue.
   id: z.string().trim().min(1).max(20).nullish(),

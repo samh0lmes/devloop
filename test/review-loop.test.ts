@@ -155,6 +155,17 @@ test('a blocker that survives repeated remediation escalates to the developer', 
   assert.match(f.r.reason, /did not resolve F1/);
   assert.equal(f.r.findings![0].attempts, 2);
   assert.ok(!f.calls.includes('publish'));
+
+  const reviewCalls = f.calls.filter(c => c === 'review').length;
+  f.r.limits.findingAttempts = 3;
+  f.r.findingDirection = 'Keep the request pending if the provider outcome is unknown.';
+  f.r.status = 'ready';
+  f.db.save(f.r, 'manual_retry', { previous: 'review' });
+  await f.run();
+  assert.equal(f.r.findings![0].attempts, 3);
+  assert.match(f.r.feedback!, /Keep the request pending/);
+  assert.equal(f.calls.filter(c => c === 'review').length, reviewCalls);
+
 });
 
 test('findings keep a stable identity and lifecycle across rounds', () => {
