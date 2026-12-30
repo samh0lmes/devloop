@@ -101,7 +101,7 @@ test('Linear entity intake verifies the selected issue and complete comment page
     comments: [] as string[], labels: [], links: [], incomplete: null };
   const raw = { type: 'Issue', id: 'uuid', identifier: issue.identifier, url: issue.url, team: { id: 'team' } };
   const page = (offset: number, totalCount: number, ...items: string[]) => ({
-    ...raw, comments: { page: { offset, count: items.length, totalCount, hasMore: offset + items.length < totalCount }, items },
+    ...raw, comments: { page: { offset, count: items.length, totalCount, hasMore: offset + items.length < totalCount }, items: items.map(body => ({ body })) },
   });
   const read = (...entities: unknown[]) => checkedTicket(project, 'DEMO-1', issue,
     new Map([['RetrieveEntities', entities.map(entity => ({ entities: [entity] }))]]));
@@ -114,9 +114,19 @@ test('Linear entity intake verifies the selected issue and complete comment page
   assert.throws(() => read({ ...empty, url: issue.url.replace('example-workspace', 'foreign') }), /workspace or team/);
   const first = page(0, 2, 'one'), last = page(1, 2, 'two');
   assert.throws(() => read(first), /comments/);
-  issue.comments = ['one', 'two'];
   assert.throws(() => read(last, last), /comments/);
   assert.throws(() => read(first, { ...last, identifier: 'DEMO-2' }), /comments/);
   assert.throws(() => read(first, { ...last, id: 'different-uuid' }), /comments/);
-  assert.deepEqual(read(first, last).comments, issue.comments);
+  assert.deepEqual(read(last, first).comments, ['one', 'two']);
+
+  const threaded = page(0, 1, 'parent');
+  const reply = { body: 'reply' };
+  const thread = (replies: unknown) => ({
+    ...threaded, comments: { ...threaded.comments, items: [{ body: 'parent', replies }] },
+  });
+  assert.deepEqual(read(thread([reply])).comments, ['parent', 'reply']);
+  const window = { offset: 0, count: 1, totalCount: 1, hasMore: false };
+  assert.deepEqual(read(thread({ page: window, items: [reply] })).comments, ['parent', 'reply']);
+  assert.throws(() => read(thread({ page: { ...window, totalCount: 2, hasMore: true }, items: [reply] })), /incomplete comment thread/);
+  assert.throws(() => read(thread([{}])), /comment body/);
 });
